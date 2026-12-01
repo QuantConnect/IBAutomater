@@ -68,9 +68,7 @@ public class TwoFactorAuthenticationWindowTest {
     }
 
     private static WindowEventListener createListener() {
-        WindowEventListener listener = new WindowEventListener(new IBAutomater("user", "password", "paper", 4002, false, false));
-        listener.twoFactorRetryDelayMillis = 10;
-        return listener;
+        return new WindowEventListener(new IBAutomater("user", "password", "paper", 4002, false, false));
     }
 
     private static void dispatch(WindowEventListener listener, Window window, int eventId) {
@@ -90,12 +88,6 @@ public class TwoFactorAuthenticationWindowTest {
         return reloginDialog;
     }
 
-    private static void waitForClick(AtomicInteger clicks) throws Exception {
-        for (int i = 0; i < 200 && clicks.get() == 0; i++) {
-            Thread.sleep(10);
-        }
-    }
-
     private static List<String> readLog() throws Exception {
         return Files.readAllLines(Paths.get("IBAutomater.log"));
     }
@@ -106,7 +98,6 @@ public class TwoFactorAuthenticationWindowTest {
 
         for (int attempt = 1; attempt <= 2; attempt++) {
             ReloginDialog reloginDialog = failTwoFactorConfirmation(listener);
-            waitForClick(reloginDialog.reloginClicks);
 
             assertEquals(1, reloginDialog.reloginClicks.get());
             assertEquals(0, reloginDialog.cancelClicks.get());
@@ -122,20 +113,8 @@ public class TwoFactorAuthenticationWindowTest {
     }
 
     @Test
-    public void WaitsBeforeReloggingInAfterAFailedTwoFactorConfirmation() throws Exception {
-        WindowEventListener listener = createListener();
-        listener.twoFactorRetryDelayMillis = 60000;
-
-        ReloginDialog reloginDialog = failTwoFactorConfirmation(listener);
-
-        assertEquals(0, reloginDialog.reloginClicks.get());
-        assertEquals(0, reloginDialog.cancelClicks.get());
-    }
-
-    @Test
     public void ReLogsInAtOnceWithoutAFailedTwoFactorConfirmation() throws Exception {
         WindowEventListener listener = createListener();
-        listener.twoFactorRetryDelayMillis = 60000;
         ReloginDialog reloginDialog = new ReloginDialog();
 
         dispatch(listener, reloginDialog, WindowEvent.WINDOW_OPENED);
@@ -148,7 +127,7 @@ public class TwoFactorAuthenticationWindowTest {
     public void StartsCountingAgainOnceTheLoginCompletes() throws Exception {
         WindowEventListener listener = createListener();
         for (int attempt = 1; attempt <= 2; attempt++) {
-            waitForClick(failTwoFactorConfirmation(listener).reloginClicks);
+            failTwoFactorConfirmation(listener);
         }
 
         // the third request is confirmed: the gateway closes the 2FA window and the login goes on to the configuration
@@ -175,5 +154,31 @@ public class TwoFactorAuthenticationWindowTest {
 
         assertTrue(readLog().contains("Configuration settings updated."));
         assertFalse(readLog().contains(CONFIRMATION_SUCCESS));
+    }
+
+    @Test
+    public void KeepsReloggingInARunningSessionAfterApprovedTwoFactorRequests() throws Exception {
+        WindowEventListener listener = createListener();
+        // the start: the 2FA request is approved and the login completes
+        JDialog twoFactorDialog = createTwoFactorDialog();
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
+        dispatch(listener, new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED);
+
+        // the running session is asked to re-login, and each 2FA request is approved
+        for (int relogin = 1; relogin <= 3; relogin++) {
+            ReloginDialog reloginDialog = new ReloginDialog();
+            dispatch(listener, reloginDialog, WindowEvent.WINDOW_OPENED);
+            twoFactorDialog = createTwoFactorDialog();
+            dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
+            dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
+        }
+
+        ReloginDialog reloginDialog = new ReloginDialog();
+        dispatch(listener, reloginDialog, WindowEvent.WINDOW_OPENED);
+
+        assertEquals(0, reloginDialog.cancelClicks.get());
+        assertEquals(1, reloginDialog.reloginClicks.get());
+        assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
     }
 }
