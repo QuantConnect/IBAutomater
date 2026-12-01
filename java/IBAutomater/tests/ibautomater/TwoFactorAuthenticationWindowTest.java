@@ -181,4 +181,54 @@ public class TwoFactorAuthenticationWindowTest {
         assertEquals(1, reloginDialog.reloginClicks.get());
         assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
     }
+
+    @Test
+    public void LeavesAPendingTwoFactorRequestAloneWhenTheConfigurationIsAppliedAgain() throws Exception {
+        WindowEventListener listener = createListener();
+        dispatch(listener, new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED);
+
+        // a 2FA request is pending in the running session when the configuration is applied again
+        dispatch(listener, createTwoFactorDialog(), WindowEvent.WINDOW_OPENED);
+        dispatch(listener, new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED);
+
+        assertFalse(readLog().contains(CONFIRMATION_SUCCESS));
+
+        // the pending request still counts: two more reach the maximum
+        dispatch(listener, createTwoFactorDialog(), WindowEvent.WINDOW_OPENED);
+        dispatch(listener, createTwoFactorDialog(), WindowEvent.WINDOW_OPENED);
+        ReloginDialog reloginDialog = new ReloginDialog();
+        dispatch(listener, reloginDialog, WindowEvent.WINDOW_OPENED);
+
+        assertEquals(1, reloginDialog.cancelClicks.get());
+        assertEquals(0, reloginDialog.reloginClicks.get());
+    }
+
+    @Test
+    public void DoesNotReportTheMaximumAttemptsWhenSkippingTheReloginOfARunningSession() throws Exception {
+        WindowEventListener listener = createListener();
+        dispatch(listener, new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED);
+
+        for (int request = 1; request <= 3; request++) {
+            dispatch(listener, createTwoFactorDialog(), WindowEvent.WINDOW_OPENED);
+        }
+        ReloginDialog reloginDialog = new ReloginDialog();
+        dispatch(listener, reloginDialog, WindowEvent.WINDOW_OPENED);
+
+        assertEquals(1, reloginDialog.cancelClicks.get());
+        assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
+    }
+
+    @Test
+    public void ReportsTheMaximumAttemptsOnceDuringTheStart() throws Exception {
+        WindowEventListener listener = createListener();
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            failTwoFactorConfirmation(listener);
+        }
+
+        ReloginDialog reloginDialog = new ReloginDialog();
+        dispatch(listener, reloginDialog, WindowEvent.WINDOW_OPENED);
+
+        assertEquals(1, reloginDialog.cancelClicks.get());
+        assertEquals(1, readLog().stream().filter(MAXIMUM_ATTEMPTS_REACHED::equals).count());
+    }
 }

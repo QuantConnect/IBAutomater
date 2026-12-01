@@ -76,6 +76,7 @@ public class WindowEventListener implements AWTEventListener {
     private final int maxTwoFactorConfirmationAttempts = 3;
     // until the first login completes, a 2FA window closing is no proof of a confirmation
     private boolean loginCompleted = false;
+    private boolean twoFactorMaximumAttemptsReported = false;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -831,12 +832,14 @@ public class WindowEventListener implements AWTEventListener {
             SaveIBLogs();
         }
 
-        // the login completed, so the last 2FA request, if there was one, was confirmed
-        if (this.twoFactorConfirmationAttempts > 0) {
-            this.automater.logMessage("2FA confirmation success");
-            this.twoFactorConfirmationAttempts = 0;
+        if (!this.loginCompleted) {
+            // the first login completed, so the last 2FA request, if there was one, was confirmed
+            if (this.twoFactorConfirmationAttempts > 0) {
+                this.automater.logMessage("2FA confirmation success");
+                this.twoFactorConfirmationAttempts = 0;
+            }
+            this.loginCompleted = true;
         }
-        this.loginCompleted = true;
 
         this.automater.logMessage("Configuration settings updated.");
 
@@ -883,6 +886,17 @@ public class WindowEventListener implements AWTEventListener {
     }
 
     /**
+     * Logs that the maximum number of 2FA attempts was reached.
+     * During the start, both the 2FA timeout and the Re-login Required window can get here, and it is logged once
+     */
+    private void reportTwoFactorMaximumAttemptsReached() {
+        if (this.loginCompleted || !this.twoFactorMaximumAttemptsReported) {
+            this.twoFactorMaximumAttemptsReported = true;
+            this.automater.logMessage("2FA maximum attempts reached");
+        }
+    }
+
+    /**
      * Detects and handles the Re-login Required window.
      * - clicks the "Re-login" button
      *
@@ -910,8 +924,10 @@ public class WindowEventListener implements AWTEventListener {
                 else {
                     throw new Exception("Button not found: [Cancel]");
                 }
-                // ends the start with the 2FA timeout error instead of waiting for the initialization timeout
-                this.automater.logMessage("2FA maximum attempts reached");
+                if (!this.loginCompleted) {
+                    // ends the start with the 2FA timeout error instead of waiting for the initialization timeout
+                    this.reportTwoFactorMaximumAttemptsReached();
+                }
                 return true;
             }
 
@@ -1266,7 +1282,7 @@ public class WindowEventListener implements AWTEventListener {
                     this.twoFATimeoutFuture = null;
                     this.automater.logMessage("2FA confirmation timeout");
                     if (this.twoFactorConfirmationAttempts >= this.maxTwoFactorConfirmationAttempts) {
-                        this.automater.logMessage("2FA maximum attempts reached");
+                        this.reportTwoFactorMaximumAttemptsReached();
                     }
                     else {
                         this.automater.logMessage("New login attempt with 2FA");
