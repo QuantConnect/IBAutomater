@@ -74,6 +74,9 @@ public class WindowEventListener implements AWTEventListener {
 
     private int twoFactorConfirmationAttempts = 0;
     private final int maxTwoFactorConfirmationAttempts = 3;
+    // until the first login completes, a 2FA window closing is no proof of a confirmation
+    private boolean loginCompleted = false;
+    private boolean twoFactorMaximumAttemptsReported = false;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -829,6 +832,15 @@ public class WindowEventListener implements AWTEventListener {
             SaveIBLogs();
         }
 
+        if (!this.loginCompleted) {
+            // the first login completed, so the last 2FA request, if there was one, was confirmed
+            if (this.twoFactorConfirmationAttempts > 0) {
+                this.automater.logMessage("2FA confirmation success");
+                this.twoFactorConfirmationAttempts = 0;
+            }
+            this.loginCompleted = true;
+        }
+
         this.automater.logMessage("Configuration settings updated.");
 
         return true;
@@ -874,6 +886,17 @@ public class WindowEventListener implements AWTEventListener {
     }
 
     /**
+     * Logs that the maximum number of 2FA attempts was reached.
+     * During the start, both the 2FA timeout and the Re-login Required window can get here, and it is logged once
+     */
+    private void reportTwoFactorMaximumAttemptsReached() {
+        if (this.loginCompleted || !this.twoFactorMaximumAttemptsReported) {
+            this.twoFactorMaximumAttemptsReported = true;
+            this.automater.logMessage("2FA maximum attempts reached");
+        }
+    }
+
+    /**
      * Detects and handles the Re-login Required window.
      * - clicks the "Re-login" button
      *
@@ -900,6 +923,10 @@ public class WindowEventListener implements AWTEventListener {
                 }
                 else {
                     throw new Exception("Button not found: [Cancel]");
+                }
+                if (!this.loginCompleted) {
+                    // ends the start with the 2FA timeout error instead of waiting for the initialization timeout
+                    this.reportTwoFactorMaximumAttemptsReached();
                 }
                 return true;
             }
@@ -1178,8 +1205,9 @@ public class WindowEventListener implements AWTEventListener {
 
     /**
      * Detects and handles the Two Factor Authentication window.
-     * - if the window is closed within 150 seconds since it was opened, 2FA confirmation was successful,
-     * otherwise it is considered a timeout and other two attempts to login are performed
+     * - if the window is still open 150 seconds after it was opened, it is closed as a timeout and other two attempts to login are performed
+     * - until the first login completes, the window closing earlier is no confirmation: the gateway also closes it when
+     * the confirmation fails, then asks to re-login. After that, it is taken as a confirmation
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -1254,7 +1282,7 @@ public class WindowEventListener implements AWTEventListener {
                     this.twoFATimeoutFuture = null;
                     this.automater.logMessage("2FA confirmation timeout");
                     if (this.twoFactorConfirmationAttempts >= this.maxTwoFactorConfirmationAttempts) {
-                        this.automater.logMessage("2FA maximum attempts reached");
+                        this.reportTwoFactorMaximumAttemptsReached();
                     }
                     else {
                         this.automater.logMessage("New login attempt with 2FA");
@@ -1287,8 +1315,14 @@ public class WindowEventListener implements AWTEventListener {
                         this.twoFATimeoutFuture.cancel(true);
                         this.twoFATimeoutFuture = null;
                     }
-                    this.automater.logMessage("2FA confirmation success");
-                    this.twoFactorConfirmationAttempts = 0;
+                    if (this.loginCompleted) {
+                        this.automater.logMessage("2FA confirmation success");
+                        this.twoFactorConfirmationAttempts = 0;
+                    }
+                    else {
+                        // not a confirmation yet: the gateway also closes the window when the confirmation fails, then asks to re-login
+                        this.automater.logMessage("2FA window closed");
+                    }
                 }
                 return true;
             }

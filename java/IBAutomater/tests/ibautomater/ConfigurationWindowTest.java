@@ -39,7 +39,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 public class ConfigurationWindowTest {
 
-    private static class ConfigurationFrame extends JFrame {
+    static class ConfigurationFrame extends JFrame {
         final JCheckBox readOnlyApi = new JCheckBox("Read-Only API", true);
         final JCheckBox resubmitOrders;
         final JCheckBox accountGroups;
