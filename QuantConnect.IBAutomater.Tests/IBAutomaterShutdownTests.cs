@@ -15,6 +15,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -82,6 +83,76 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(start.Wait(TimeSpan.FromSeconds(5)), Is.True);
             Assert.That(start.Result.ErrorCode, Is.EqualTo(ErrorCode.Shutdown));
             Assert.That(_automater.IsRunning(), Is.False);
+        }
+
+        private const string WaitForShutdown = "while [ -d \"$directory\" ] && [ ! -f \"$directory/shutdown\" ]; do sleep 0.1; done\n";
+
+        // the start runs the IBAutomater.sh of the working directory: this one stands for a gateway whose Java agent
+        // writes the given lines of script to its log, $directory being the gateway's
+        private void WriteGateway(string script)
+        {
+            File.WriteAllText(Path.Combine(_workingDirectory, "IBAutomater.sh"), "#!/bin/bash\ndirectory=$(dirname \"$1\")\n" + script);
+        }
+
+        private static string Log(params string[] lines)
+        {
+            return $"printf '%s\\n' {string.Join(" ", lines.Select(line => $"'{line}'"))} >> \"$directory/IBAutomater.log\"\n";
+        }
+
+        [Test]
+        public void StartReadsTheLogOfItsGatewayFromTheFirstLine()
+        {
+            // the first gateway times out its 2FA after three lines, the next one writes four lines before the first read
+            WriteGateway("if [ -f \"$directory/started\" ]; then\n"
+                + Log("Login failed: a user account-task is required.", "Window event: Login Messages", "Window event: IB Gateway",
+                    "Configuration settings updated.") + "exit\nfi\n"
+                + "touch \"$directory/started\"\n" + Log("Window event: Login", "Window event: Second Factor Authentication", "2FA maximum attempts reached"));
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) => exited.Set();
+
+            Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(ErrorCode.TwoFactorConfirmationTimeout));
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+
+            Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+        }
+
+        [Test]
+        public void StartIgnoresAnErrorOfThePreviousLaunchReadAfterItBegins()
+        {
+            // the first gateway times out its 2FA, then logs an account task and exits; the next one logs in
+            WriteGateway("if [ -f \"$directory/started\" ]; then\n" + Log("Configuration settings updated.") + WaitForShutdown + "exit\nfi\n"
+                + "touch \"$directory/started\"\n" + Log("2FA maximum attempts reached") + "sleep 2\n"
+                + Log("Window event: Login Messages", "Login failed: a user account-task is required."));
+            var reading = new ManualResetEventSlim();
+            var release = new ManualResetEventSlim();
+            var loading = new ManualResetEventSlim();
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data == "Window event: Login Messages")
+                {
+                    // holds the read of the first gateway's log before its account-task line
+                    reading.Set();
+                    release.Wait(TimeSpan.FromSeconds(30));
+                }
+                else if (e.Data.StartsWith("Loading IBGateway", StringComparison.InvariantCulture))
+                {
+                    loading.Set();
+                }
+            };
+
+            Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(ErrorCode.TwoFactorConfirmationTimeout));
+            Assert.That(reading.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(SpinWait.SpinUntil(() => !_automater.IsRunning(), TimeSpan.FromSeconds(30)), Is.True);
+            loading.Reset();
+            // the client retries while the read is still held
+            var start = Task.Run(() => _automater.Start(false));
+            Assert.That(loading.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Thread.Sleep(1000);
+            release.Set();
+
+            Assert.That(start.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(start.Result.HasError, Is.False, start.Result.ErrorMessage);
+            Assert.That(_automater.GetLastStartResult().HasError, Is.False);
         }
 
         [Test]
