@@ -49,7 +49,8 @@ namespace QuantConnect.IBAutomater
         private StartResult _lastStartResult = StartResult.Success;
         private readonly AutoResetEvent _ibAutomaterInitializeEvent = new AutoResetEvent(false);
         private readonly AutoResetEvent _loginMessagesEvent = new AutoResetEvent(false);
-        private volatile string _loginMessages;
+        // the account-task failure of the launch, from its log line on, with the text of the login messages window once read
+        private volatile StartResult _accountTaskResult;
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
@@ -287,7 +288,7 @@ namespace QuantConnect.IBAutomater
                 _process = null;
                 _ibAutomaterInitializeEvent.Reset();
                 _loginMessagesEvent.Reset();
-                _loginMessages = null;
+                _accountTaskResult = null;
                 _isRestartLoginRefused = false;
 
                 if (IsLinux)
@@ -459,7 +460,9 @@ namespace QuantConnect.IBAutomater
                     if (_lastStartResult.HasError)
                     {
                         var result = _lastStartResult;
-                        message = $"IBAutomater error - Code: {result.ErrorCode} Message: {result.ErrorMessage}";
+                        // the login messages text, read in the same batch of log lines, is only in the start's result
+                        var status = result.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired ? new StartResult(result.ErrorCode) : result;
+                        message = $"IBAutomater error - Code: {status.ErrorCode} Message: {status.ErrorMessage}";
                         OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
 
                         if (result.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired)
@@ -476,12 +479,8 @@ namespace QuantConnect.IBAutomater
                                 }
                             }
 
-                            if (_loginMessages != null)
-                            {
-                                result = new StartResult(result.ErrorCode, _loginMessages);
-                            }
-                            // the failure of this launch, whatever the gateway logged after it
-                            _lastStartResult = result;
+                            // the log reader keeps it as the last start result, so the exit handlers get it too
+                            result = _accountTaskResult ?? result;
                         }
 
                         return result;
@@ -566,9 +565,10 @@ namespace QuantConnect.IBAutomater
                 // here and by the subscribers, such as a 2FA request
                 if (text.StartsWith("Login messages:", StringComparison.InvariantCultureIgnoreCase))
                 {
-                    if (text.Trim() != "Login messages:")
+                    if (_accountTaskResult != null && text.Trim() != "Login messages:")
                     {
-                        _loginMessages = text.Trim();
+                        _accountTaskResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired, text.Trim());
+                        _lastStartResult = _accountTaskResult;
                     }
                     _loginMessagesEvent.Set();
                     return;
@@ -581,11 +581,13 @@ namespace QuantConnect.IBAutomater
                 {
                     if (text.Contains("user account-task is required", StringComparison.InvariantCultureIgnoreCase))
                     {
-                        _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
+                        // the failure of this launch, whatever the gateway logs after it
+                        _accountTaskResult ??= new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
+                        _lastStartResult = _accountTaskResult;
                     }
                     else if (text.Contains("invalid characters in credentials", StringComparison.InvariantCultureIgnoreCase))
                     {
-                        _lastStartResult = new StartResult(ErrorCode.LoginFailed);
+                        SetStartResult(new StartResult(ErrorCode.LoginFailed));
                     }
                     else if (_isRestartInProgress)
                     {
@@ -600,7 +602,7 @@ namespace QuantConnect.IBAutomater
                     }
                     else if (!_isRestartLoginRefused && !IsWithinScheduledServerResetTimes())
                     {
-                        _lastStartResult = new StartResult(ErrorCode.LoginFailed);
+                        SetStartResult(new StartResult(ErrorCode.LoginFailed));
                     }
 
                     _ibAutomaterInitializeEvent.Set();
@@ -609,7 +611,7 @@ namespace QuantConnect.IBAutomater
                 // an existing session was detected
                 else if (text.Contains("Existing session detected", StringComparison.InvariantCultureIgnoreCase))
                 {
-                    _lastStartResult = new StartResult(ErrorCode.ExistingSessionDetected);
+                    SetStartResult(new StartResult(ErrorCode.ExistingSessionDetected));
                     _ibAutomaterInitializeEvent.Set();
                 }
 
@@ -630,7 +632,7 @@ namespace QuantConnect.IBAutomater
                     const string message = "IB Automater 2FA timeout.";
                     OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
 
-                    _lastStartResult = new StartResult(ErrorCode.TwoFactorConfirmationTimeout);
+                    SetStartResult(new StartResult(ErrorCode.TwoFactorConfirmationTimeout));
                     _ibAutomaterInitializeEvent.Set();
                 }
 
@@ -638,14 +640,14 @@ namespace QuantConnect.IBAutomater
                 else if (text.Contains("Security Code Card Authentication", StringComparison.InvariantCultureIgnoreCase)
                     || text.Contains("Enter security code", StringComparison.InvariantCultureIgnoreCase))
                 {
-                    _lastStartResult = new StartResult(ErrorCode.SecurityDialogDetected);
+                    SetStartResult(new StartResult(ErrorCode.SecurityDialogDetected));
                     _ibAutomaterInitializeEvent.Set();
                 }
 
                 // the IBGateway version is no longer supported
                 else if (text.Contains("is no longer supported", StringComparison.InvariantCultureIgnoreCase))
                 {
-                    _lastStartResult = new StartResult(ErrorCode.UnsupportedVersion);
+                    SetStartResult(new StartResult(ErrorCode.UnsupportedVersion));
                     _ibAutomaterInitializeEvent.Set();
                 }
 
@@ -654,14 +656,14 @@ namespace QuantConnect.IBAutomater
                 {
                     TraceIbLauncherLogFile();
 
-                    _lastStartResult = new StartResult(ErrorCode.JavaException, text);
+                    SetStartResult(new StartResult(ErrorCode.JavaException, text));
                     _ibAutomaterInitializeEvent.Set();
                 }
 
                 // API support is not available for accounts that support free trading
                 else if (text.Contains("API support is not available", StringComparison.InvariantCultureIgnoreCase))
                 {
-                    _lastStartResult = new StartResult(ErrorCode.ApiSupportNotAvailable);
+                    SetStartResult(new StartResult(ErrorCode.ApiSupportNotAvailable));
                     _ibAutomaterInitializeEvent.Set();
                 }
 
@@ -670,7 +672,7 @@ namespace QuantConnect.IBAutomater
                 {
                     TraceIbLauncherLogFile();
 
-                    _lastStartResult = new StartResult(ErrorCode.UnknownMessageWindowDetected, text);
+                    SetStartResult(new StartResult(ErrorCode.UnknownMessageWindowDetected, text));
                     _ibAutomaterInitializeEvent.Set();
                 }
 
@@ -705,6 +707,12 @@ namespace QuantConnect.IBAutomater
                                         text.Contains("server error, will retry", StringComparison.InvariantCultureIgnoreCase);
                 }
             }
+        }
+
+        private void SetStartResult(StartResult result)
+        {
+            // a launch failed by an account task keeps that failure
+            _lastStartResult = _accountTaskResult ?? result;
         }
 
         private void OnProcessExited(object sender, EventArgs e)

@@ -24,6 +24,7 @@ import java.nio.file.Paths;
 import java.util.List;
 import java.util.Optional;
 import javafx.application.Platform;
+import javafx.embed.swing.JFXPanel;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JPanel;
@@ -138,18 +139,20 @@ public class LoginMessagesWindowTest {
     }
 
     /**
-     * Stands for the JavaFX panel, which the gateway shows the page in when JxBrowser isn't allowed
+     * Stands for the gateway's (v1050) package-private subclasses
      */
-    public static class JFXPanel extends JComponent {
-        private final Scene scene;
+    private static class GatewayPanel extends JFXPanel {
+    }
 
-        JFXPanel(Scene scene) {
-            this.scene = scene;
+    private static class GatewayWebView extends WebView {
+        GatewayWebView(WebEngine engine) {
+            super(engine);
         }
+    }
 
-        public Scene getScene() {
-            return this.scene;
-        }
+    private static JFXPanel javaFxPanel(JFXPanel panel, WebView webView) {
+        panel.setScene(new Scene(webView));
+        return panel;
     }
 
     /**
@@ -204,7 +207,13 @@ public class LoginMessagesWindowTest {
 
     @Test
     public void LogsTheTextOfTheJavaFxPage() throws Exception {
-        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(new JFXPanel(new Scene(new WebView(new WebEngine(new Page(PAGE_TEXT, 0)))))));
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(javaFxPanel(new JFXPanel(), new WebView(new WebEngine(new Page(PAGE_TEXT, 0))))));
+    }
+
+    @Test
+    public void LogsTheTextOfTheJavaFxPageOfTheGatewaysPanel() throws Exception {
+        // the panel and the web view are package-private subclasses
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(javaFxPanel(new GatewayPanel(), new GatewayWebView(new WebEngine(new Page(PAGE_TEXT, 0))))));
     }
 
     @Test

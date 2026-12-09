@@ -22,9 +22,11 @@ import java.awt.Window;
 import java.awt.event.AWTEventListener;
 import java.awt.event.WindowEvent;
 import java.io.File;
+import java.lang.reflect.Modifier;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
@@ -259,26 +261,23 @@ public class WindowEventListener implements AWTEventListener {
     private String getLoginMessages(Window window) throws Exception {
         for (Component component : Common.getComponents(window)) {
             // the gateway brings JxBrowser and JavaFX, which IBAutomater isn't built against
-            String name = component.getClass().getSimpleName();
-            if (name.equals("BrowserView")) {
-                Object browser = component.getClass().getMethod("getBrowser").invoke(component);
-                Optional<?> mainFrame = (Optional<?>) browser.getClass().getMethod("mainFrame").invoke(browser);
+            if (component.getClass().getSimpleName().equals("BrowserView")) {
+                Object browser = invoke(component, "getBrowser");
+                Optional<?> mainFrame = (Optional<?>) invoke(browser, "mainFrame");
                 if (mainFrame.isPresent()) {
-                    Object frame = mainFrame.get();
-                    return ((String) frame.getClass().getMethod("text").invoke(frame)).replaceAll("\\s+", " ").trim();
+                    return ((String) invoke(mainFrame.get(), "text")).replaceAll("\\s+", " ").trim();
                 }
             }
-            else if (name.equals("JFXPanel")) {
-                // the gateway's web view when JxBrowser isn't allowed, read on the JavaFX thread
+            else if (extendsClass(component, "javafx.embed.swing.JFXPanel")) {
+                // the gateway's web view when JxBrowser isn't allowed, a subclass of JFXPanel, read on the JavaFX thread
                 FutureTask<Object> read = new FutureTask<>(() -> {
-                    Object scene = component.getClass().getMethod("getScene").invoke(component);
-                    Object root = scene == null ? null : scene.getClass().getMethod("getRoot").invoke(scene);
-                    Object webView = root == null ? null : root.getClass().getMethod("lookup", String.class).invoke(root, ".web-view");
+                    Object scene = invoke(component, "getScene");
+                    Object root = scene == null ? null : invoke(scene, "getRoot");
+                    Object webView = root == null ? null : invoke(root, "lookup", ".web-view");
                     if (webView == null) {
                         return null;
                     }
-                    Object engine = webView.getClass().getMethod("getEngine").invoke(webView);
-                    return engine.getClass().getMethod("executeScript", String.class).invoke(engine, "document.body ? document.body.innerText : ''");
+                    return invoke(invoke(webView, "getEngine"), "executeScript", "document.body ? document.body.innerText : ''");
                 });
                 Class.forName("javafx.application.Platform").getMethod("runLater", Runnable.class).invoke(null, read);
                 Object text = read.get(5, TimeUnit.SECONDS);
@@ -288,6 +287,32 @@ public class WindowEventListener implements AWTEventListener {
             }
         }
         return "";
+    }
+
+    /**
+     * Tells whether an object is an instance of the named class, which IBAutomater can't load itself
+     */
+    private static boolean extendsClass(Object object, String className) {
+        for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
+            if (type.getName().equals(className)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Calls a public method of an object, taking no argument or a string
+     */
+    private static Object invoke(Object object, String name, String... arguments) throws Exception {
+        // the gateway's classes, such as its JFXPanel, can be package-private: their methods are called through their public base class
+        Class<?> type = object.getClass();
+        while (!Modifier.isPublic(type.getModifiers())) {
+            type = type.getSuperclass();
+        }
+        Class<?>[] types = new Class<?>[arguments.length];
+        Arrays.fill(types, String.class);
+        return type.getMethod(name, types).invoke(object, (Object[]) arguments);
     }
 
     /**

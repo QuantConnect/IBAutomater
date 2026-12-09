@@ -141,6 +141,53 @@ namespace QuantConnect.IBAutomater.Tests
         }
 
         [Test]
+        public void StartKeepsTheAccountTaskFailureOfLinesReadTogether()
+        {
+            // the start reads the failure, another window and the text in one batch of log lines
+            WriteGateway(Log(AccountTaskFailure, "Unknown message window detected: Login Messages", "Login messages: Required to continue")
+                + WaitForShutdown);
+            var output = new ConcurrentQueue<string>();
+            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(_automater.GetLastStartResult().ErrorMessage, Is.EqualTo(result.ErrorMessage));
+            Assert.That(output, Has.None.Contains("Login messages"));
+            Assert.That(output, Has.One.EqualTo($"IBAutomater error - Code: LoginFailedAccountTasksRequired Message: {AccountTaskErrorMessage}"));
+        }
+
+        [Test]
+        public void ExitReportsTheTextOfTheAccountTaskReadBeforeIt()
+        {
+            WriteGateway(Log(AccountTaskFailure) + "sleep 2\n" + Log("Login messages: Required to continue") + "sleep 2\n");
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                // as the brokerage reads it
+                exitResult = _automater.GetLastStartResult();
+                exited.Set();
+            };
+            // the gateway exits, after the text is read, while the start is still reporting the failure
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data.StartsWith("IBAutomater error - Code: LoginFailedAccountTasksRequired", StringComparison.InvariantCulture))
+                {
+                    exited.Wait(TimeSpan.FromSeconds(30));
+                }
+            };
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(exitResult.ErrorMessage, Is.EqualTo(result.ErrorMessage));
+        }
+
+        [Test]
         public void StartReportsTheAccountTaskFailureOnceTheGatewayExitsWithoutItsText()
         {
             WriteGateway(Log(AccountTaskFailure) + "sleep 2\n");
