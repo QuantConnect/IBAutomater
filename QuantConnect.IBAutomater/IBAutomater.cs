@@ -283,7 +283,6 @@ namespace QuantConnect.IBAutomater
                 }
 
                 _process = null;
-                _ibAutomaterInitializeEvent.Reset();
                 _isRestartLoginRefused = false;
 
                 if (IsLinux)
@@ -317,11 +316,16 @@ namespace QuantConnect.IBAutomater
 
                 lock (_logLocker)
                 {
+                    // after any read of the previous launch's log, so this launch can't inherit its result
+                    _lastStartResult = StartResult.Success;
+                    _ibAutomaterInitializeEvent.Reset();
+
                     if (File.Exists(_ibGatewayLogFileName))
                     {
                         try
                         {
                             File.Delete(_ibGatewayLogFileName);
+                            _logLinesRead = 0;
                         }
                         catch (IOException exception)
                         {
@@ -329,6 +333,10 @@ namespace QuantConnect.IBAutomater
                             OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(
                                 $"Could not delete the IBAutomater log file: {exception.Message}"));
                         }
+                    }
+                    else
+                    {
+                        _logLinesRead = 0;
                     }
                 }
 
