@@ -153,10 +153,14 @@ public class LoginMessagesWindowTest {
     }
 
     public static class WebEngine {
-        private final Page page;
+        private final Frame frame;
 
         WebEngine(Page page) {
-            this.page = page;
+            this(new Frame(page));
+        }
+
+        WebEngine(Frame frame) {
+            this.frame = frame;
         }
 
         public Object executeScript(String script) {
@@ -164,7 +168,7 @@ public class LoginMessagesWindowTest {
             if (!Platform.isFxApplicationThread()) {
                 throw new IllegalStateException("Not on FX application thread");
             }
-            return this.page.text();
+            return this.frame.text();
         }
     }
 
@@ -305,6 +309,13 @@ public class LoginMessagesWindowTest {
     public void LogsTheTextOfTheJavaFxPageOfTheGatewaysPanel() throws Exception {
         // the panel and the web view are package-private subclasses
         assertEquals(LOGGED_TEXT, openLoginMessagesDialog(javaFxPanel(new GatewayPanel(), new GatewayWebView(new WebEngine(new Page(PAGE_TEXT, 0))))));
+    }
+
+    @Test
+    public void LogsTheTextOfAJavaFxPageWhoseReadsAreSlow() throws Exception {
+        // every read answers 6.2 seconds later: the first one, 15 seconds after the window opens, answers before the deadline
+        SlowFrame frame = new SlowFrame(new Page(PAGE_TEXT, 0), 0, 60000, 6200);
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(javaFxPanel(new JFXPanel(), new WebView(new WebEngine(frame)))));
     }
 
     @Test

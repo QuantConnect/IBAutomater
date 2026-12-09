@@ -297,7 +297,8 @@ public class WindowEventListener implements AWTEventListener {
                     return invoke(invoke(webView, "getEngine"), "executeScript", "document.body ? document.body.innerText : ''");
                 });
                 Class.forName("javafx.application.Platform").getMethod("runLater", Runnable.class).invoke(null, read);
-                Object text = read.get(5, TimeUnit.SECONDS);
+                // the caller's wait, on the deadline, bounds this one
+                Object text = read.get();
                 if (text instanceof String) {
                     return ((String) text).replaceAll("\\s+", " ").trim();
                 }
