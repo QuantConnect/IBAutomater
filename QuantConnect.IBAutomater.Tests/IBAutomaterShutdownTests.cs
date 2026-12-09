@@ -84,6 +84,26 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.IsRunning(), Is.False);
         }
 
+        [TestCase("Login messages: Required to continue Account Protection with Secure Login System",
+            " - Login messages: Required to continue Account Protection with Secure Login System")]
+        [TestCase("Login messages: ", "")]
+        public void StartReportsTheLoginMessagesOfARequiredAccountTask(string loginMessages, string expectedErrorMessageEnd)
+        {
+            // a gateway whose login stops at the login messages window: the Java agent fails the login at once,
+            // then logs the text of the window once its page loads
+            File.WriteAllText(Path.Combine(_workingDirectory, "IBAutomater.sh"),
+                "#!/bin/bash\ndirectory=$(dirname \"$1\")\n" +
+                "echo 'Login failed: a user account-task is required. Please download the IB Gateway and follow the instructions" +
+                " provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.' > \"$directory/IBAutomater.log\"\n" +
+                $"sleep 3\necho '{loginMessages}' >> \"$directory/IBAutomater.log\"\n" +
+                "while [ -d \"$directory\" ] && [ ! -f \"$directory/shutdown\" ]; do sleep 0.1; done\n");
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Is.EqualTo(new StartResult(ErrorCode.LoginFailedAccountTasksRequired).ErrorMessage + expectedErrorMessageEnd));
+        }
+
         [Test]
         public void StartAfterShutdownFails()
         {

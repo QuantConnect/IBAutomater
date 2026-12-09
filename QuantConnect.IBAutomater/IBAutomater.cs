@@ -48,6 +48,7 @@ namespace QuantConnect.IBAutomater
         private Process _process;
         private StartResult _lastStartResult = StartResult.Success;
         private readonly AutoResetEvent _ibAutomaterInitializeEvent = new AutoResetEvent(false);
+        private readonly AutoResetEvent _loginMessagesEvent = new AutoResetEvent(false);
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
@@ -284,6 +285,7 @@ namespace QuantConnect.IBAutomater
 
                 _process = null;
                 _ibAutomaterInitializeEvent.Reset();
+                _loginMessagesEvent.Reset();
                 _isRestartLoginRefused = false;
 
                 if (IsLinux)
@@ -449,6 +451,12 @@ namespace QuantConnect.IBAutomater
 
                     if (_lastStartResult.HasError)
                     {
+                        if (_lastStartResult.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired)
+                        {
+                            // the Java agent logs the text of the gateway's login messages window once its page loads
+                            WaitHandle.WaitAny(new WaitHandle[] { _loginMessagesEvent, _shutdownEvent }, TimeSpan.FromSeconds(30));
+                        }
+
                         message = $"IBAutomater error - Code: {_lastStartResult.ErrorCode} Message: {_lastStartResult.ErrorMessage}";
                         OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
 
@@ -531,6 +539,17 @@ namespace QuantConnect.IBAutomater
             if (text != null)
             {
                 OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(text));
+
+                // the page text can hold any of the messages below
+                if (text.StartsWith("Login messages:", StringComparison.InvariantCultureIgnoreCase))
+                {
+                    if (_lastStartResult.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired && text.Trim() != "Login messages:")
+                    {
+                        _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired, text);
+                    }
+                    _loginMessagesEvent.Set();
+                    return;
+                }
 
                 // login failed
                 if (text.Contains("Login failed", StringComparison.InvariantCultureIgnoreCase))

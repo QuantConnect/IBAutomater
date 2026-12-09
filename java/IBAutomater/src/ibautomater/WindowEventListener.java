@@ -27,6 +27,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -77,6 +78,7 @@ public class WindowEventListener implements AWTEventListener {
     // until the first login completes, a 2FA window closing is no proof of a confirmation
     private boolean loginCompleted = false;
     private boolean twoFactorMaximumAttemptsReported = false;
+    private final long loginMessagesLoadMillis = 15000;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -192,6 +194,7 @@ public class WindowEventListener implements AWTEventListener {
 
     /**
      * Detects and handles the login messages window.
+     * - fails the login, then logs the text of the window's web page once loaded
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -205,13 +208,37 @@ public class WindowEventListener implements AWTEventListener {
 
         String title = Common.getTitle(window);
 
-        if (title != null && title.equals("Login Messages")) {
-            // this window has custom IB obfuscated components, we can't click around nor understand
-            this.automater.logMessage("Login failed: a user account-task is required. Please download"
-                    + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
-            return true;
+        if (title == null || !title.equals("Login Messages")) {
+            return false;
         }
-        return false;
+
+        this.automater.logMessage("Login failed: a user account-task is required. Please download"
+                + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
+
+        // the window holds a web page, loaded after it opens, which tells the task IB asks for
+        new Thread(() -> {
+            String text = "";
+            try {
+                Thread.sleep(this.loginMessagesLoadMillis);
+                for (Component component : Common.getComponents(window)) {
+                    // the gateway brings JxBrowser, which IBAutomater isn't built against
+                    if (!component.getClass().getSimpleName().equals("BrowserView")) {
+                        continue;
+                    }
+                    Object browser = component.getClass().getMethod("getBrowser").invoke(component);
+                    Optional<?> mainFrame = (Optional<?>) browser.getClass().getMethod("mainFrame").invoke(browser);
+                    if (mainFrame.isPresent()) {
+                        Object frame = mainFrame.get();
+                        text = ((String) frame.getClass().getMethod("text").invoke(frame)).replaceAll("\\s+", " ").trim();
+                    }
+                }
+            }
+            catch (Exception exception) {
+                this.automater.logError(exception);
+            }
+            this.automater.logMessage("Login messages: " + text);
+        }).start();
+        return true;
     }
 
     /**
