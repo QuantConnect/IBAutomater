@@ -320,6 +320,7 @@ namespace QuantConnect.IBAutomater
                 lock (_logLocker)
                 {
                     // after any read of the previous launch's log, so this launch can't inherit its result
+                    _lastStartResult = StartResult.Success;
                     _ibAutomaterInitializeEvent.Reset();
                     _loginMessagesEvent.Reset();
                     _accountTaskResult = null;
@@ -725,11 +726,8 @@ namespace QuantConnect.IBAutomater
         {
             OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IBGateway process exited"));
 
-            if (_accountTaskResult != null)
-            {
-                // the exit handlers report the last start result: it includes the text the gateway logged right before exiting
-                LogReaderTimerCallback(null);
-            }
+            // the exit handlers report the last start result: it includes the lines the gateway logged right before exiting
+            LogReaderTimerCallback(null);
 
             if (_isRestartInProgress)
             {
@@ -747,14 +745,17 @@ namespace QuantConnect.IBAutomater
                     TraceIbLauncherLogFile();
 
                     // keep the actual error (e.g. a rejected login) so the client can report it,
-                    // including the ones Start returns without storing them
-                    _lastStartResult = startResult;
+                    // including the ones Start returns without storing them, but not over the text of an account task read since
+                    SetStartResult(startResult);
 
                     // the relaunched gateway may still be running (e.g. the token-expired dialog
                     // text changed and fell through to an unknown-window error, or initialization
                     // timed out): make sure it is stopped before reporting the exit, otherwise the
                     // client would see it running and skip the cold start (with full authentication)
                     EnsureGatewayIsStopped();
+
+                    // the text of the relaunched gateway's account task can be logged right before it's stopped
+                    LogReaderTimerCallback(null);
 
                     // fire Exited event so the client can reconnect or die
                     Exited?.Invoke(this, new ExitedEventArgs(0));

@@ -207,6 +207,27 @@ namespace QuantConnect.IBAutomater.Tests
         }
 
         [Test]
+        public void ExitReportsTheAccountTaskTheGatewayLogsWithItsTextRightBeforeExiting()
+        {
+            // the failure and the text are written after the last read of the log
+            WriteGateway(Log(AccountTaskFailure, "Login messages: Required to continue"));
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult = _automater.GetLastStartResult();
+                exited.Set();
+            };
+
+            var result = _automater.Start(false);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(exitResult.ErrorMessage, Is.EqualTo(result.ErrorMessage));
+        }
+
+        [Test]
         public void StartReportsTheAccountTaskFailureReadWhileItPublishesAnotherError()
         {
             WriteGateway(Log("Unknown message window detected: Login Messages") + "sleep 2\n"
@@ -234,14 +255,12 @@ namespace QuantConnect.IBAutomater.Tests
         [Test]
         public void StartIgnoresTheAccountTaskOfThePreviousLaunchReadAfterItBegins()
         {
-            // the first gateway times out its 2FA, then logs an account task and exits; the next one detects an existing session
-            WriteGateway("if [ -f \"$directory/started\" ]; then\n" + Log("Existing session detected") + WaitForShutdown + "exit\nfi\n"
+            // the first gateway times out its 2FA, then logs an account task and exits; the next one logs in
+            WriteGateway("if [ -f \"$directory/started\" ]; then\n" + Log("Configuration settings updated.") + WaitForShutdown + "exit\nfi\n"
                 + "touch \"$directory/started\"\n" + Log("2FA maximum attempts reached") + "sleep 2\n" + Log("Window event: Login Messages", AccountTaskFailure));
             var reading = new ManualResetEventSlim();
             var release = new ManualResetEventSlim();
             var loading = new ManualResetEventSlim();
-            var exited = new ManualResetEventSlim();
-            _automater.Exited += (_, _) => exited.Set();
             _automater.OutputDataReceived += (_, e) =>
             {
                 if (e.Data == "Window event: Login Messages")
@@ -258,7 +277,8 @@ namespace QuantConnect.IBAutomater.Tests
 
             Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(ErrorCode.TwoFactorConfirmationTimeout));
             Assert.That(reading.Wait(TimeSpan.FromSeconds(30)), Is.True);
-            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            // the exit handler reads the rest of the log first, so the client retries once the gateway is stopped
+            Assert.That(SpinWait.SpinUntil(() => !_automater.IsRunning(), TimeSpan.FromSeconds(30)), Is.True);
             loading.Reset();
             var start = Task.Run(() => _automater.Start(false));
             Assert.That(loading.Wait(TimeSpan.FromSeconds(30)), Is.True);
@@ -266,7 +286,8 @@ namespace QuantConnect.IBAutomater.Tests
             release.Set();
 
             Assert.That(start.Wait(TimeSpan.FromSeconds(30)), Is.True);
-            Assert.That(start.Result.ErrorCode, Is.EqualTo(ErrorCode.ExistingSessionDetected));
+            Assert.That(start.Result.HasError, Is.False, start.Result.ErrorMessage);
+            Assert.That(_automater.GetLastStartResult().HasError, Is.False);
         }
 
         [Test]
@@ -324,6 +345,43 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
             Assert.That(output, Has.One.EqualTo("Waiting for IBGateway auto-restart"));
+        }
+
+        [Test]
+        public void RestartReportsTheTextOfTheAccountTaskReadAfterTheRelaunchedStartReturns()
+        {
+            // the relaunched gateway stops at the login messages window and exits before logging its text
+            WriteGateway("if [ -f \"$directory/restarted\" ]; then\n" + Log(AccountTaskFailure) + "sleep 2\nexit\nfi\n"
+                + "touch \"$directory/restarted\"\n" + Log("Configuration settings updated.") + "sleep 2\n" + Log("Restart in progress") + "sleep 2\n");
+            File.WriteAllText(Path.Combine(_directory, "ibgateway", "launcher.log"), "launcher\n");
+            var traced = new ManualResetEventSlim();
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                // the restart's exit, after the relaunched gateway's own
+                if (traced.IsSet)
+                {
+                    exitResult = _automater.GetLastStartResult();
+                    exited.Set();
+                }
+            };
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data.StartsWith("IB launcher log file:", StringComparison.InvariantCulture))
+                {
+                    // the text reaches the log while the failed restart traces the launcher's log, and is read
+                    File.AppendAllText(Path.Combine(_directory, "ibgateway", "IBAutomater.log"), "Login messages: Required to continue\n");
+                    Thread.Sleep(2500);
+                    traced.Set();
+                }
+            };
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(exitResult.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
         }
 
         [Test]

@@ -96,6 +96,35 @@ public class LoginMessagesWindowTest {
         }
     }
 
+    /**
+     * Stands for a frame whose renderer answers the reads made in the given time after the window opens late, by the given delay
+     */
+    public static class SlowFrame extends Frame {
+        private final long slowFrom;
+        private final long slowUntil;
+        private final long delayMillis;
+
+        SlowFrame(Page page, long slowFromMillis, long slowUntilMillis, long delayMillis) {
+            super(page);
+            this.slowFrom = System.currentTimeMillis() + slowFromMillis;
+            this.slowUntil = System.currentTimeMillis() + slowUntilMillis;
+            this.delayMillis = delayMillis;
+        }
+
+        @Override
+        public String text() {
+            long now = System.currentTimeMillis();
+            if (now >= this.slowFrom && now < this.slowUntil) {
+                try {
+                    Thread.sleep(this.delayMillis);
+                }
+                catch (InterruptedException exception) {
+                }
+            }
+            return super.text();
+        }
+    }
+
     public static class Browser {
         private final Frame frame;
 
@@ -246,6 +275,25 @@ public class LoginMessagesWindowTest {
         // the stalled read can't keep the gateway alive
         assertTrue(frame.readOnDaemonThread);
         assertTrue(readLog().stream().anyMatch(line -> line.startsWith("Error: java.util.concurrent.TimeoutException")));
+    }
+
+    @Test
+    public void LogsTheTextOfAPageWhoseFirstReadIsSlow() throws Exception {
+        // the first read, 15 seconds after the window opens, answers 6.2 seconds later
+        SlowFrame frame = new SlowFrame(new Page(PAGE_TEXT, 0), 0, 16000, 6200);
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(new BrowserView(new Browser(frame))));
+    }
+
+    @Test
+    public void LogsTheTextByTheDeadlineWhenALateReadIsSlow() throws Exception {
+        // the reads from 23 seconds after the window opens answer 10 seconds later
+        SlowFrame frame = new SlowFrame(new Page(PAGE_TEXT, 0), 23000, 60000, 10000);
+        long openTime = System.currentTimeMillis();
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(new BrowserView(new Browser(frame))));
+        // the start waits for the line until 30 seconds after the window opens, reading the log every second
+        long loggedMillis = System.currentTimeMillis() - openTime;
+        assertTrue(loggedMillis < 26500, "logged " + loggedMillis + " ms after the window opened");
+        assertTrue(readLog().stream().noneMatch(line -> line.startsWith("Error:")));
     }
 
     @Test

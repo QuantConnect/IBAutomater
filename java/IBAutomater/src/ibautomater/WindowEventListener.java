@@ -234,7 +234,8 @@ public class WindowEventListener implements AWTEventListener {
                     reader.setDaemon(true);
                     reader.start();
                     try {
-                        String pageText = read.get(5, TimeUnit.SECONDS);
+                        // a slow read can still answer before the deadline, and a read can't delay the line past it
+                        String pageText = read.get(Math.max(deadline - System.currentTimeMillis(), 0), TimeUnit.MILLISECONDS);
                         if (!pageText.isEmpty()) {
                             text = pageText;
                         }
@@ -244,14 +245,17 @@ public class WindowEventListener implements AWTEventListener {
                         error = exception;
                     }
                     catch (TimeoutException exception) {
-                        // the page no longer answers
-                        error = exception;
+                        // the page didn't answer by the deadline: the text of an earlier read is logged
+                        if (text.isEmpty()) {
+                            error = exception;
+                        }
                         break;
                     }
-                    if (System.currentTimeMillis() >= deadline) {
+                    long remaining = deadline - System.currentTimeMillis();
+                    if (remaining <= 0) {
                         break;
                     }
-                    Thread.sleep(1000);
+                    Thread.sleep(Math.min(remaining, 1000));
                 }
             }
             catch (InterruptedException exception) {
