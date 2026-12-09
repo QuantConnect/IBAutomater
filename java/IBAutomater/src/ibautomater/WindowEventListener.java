@@ -198,7 +198,7 @@ public class WindowEventListener implements AWTEventListener {
 
     /**
      * Detects and handles the login messages window.
-     * - fails the login, then logs the text of the window's web page once rendered
+     * - fails the login, then logs the text of the window's web page
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -226,16 +226,29 @@ public class WindowEventListener implements AWTEventListener {
             Exception error = null;
             try {
                 Thread.sleep(this.loginMessagesLoadMillis);
-                // the page can render its text later still
+                // the page can render its text later still, after a loading text: the text it shows by the deadline is logged
                 while (true) {
+                    // JxBrowser's read can wait for its renderer with no timeout, so it runs on a thread that can't keep the gateway alive
+                    FutureTask<String> read = new FutureTask<>(() -> this.getLoginMessages(window));
+                    Thread reader = new Thread(read);
+                    reader.setDaemon(true);
+                    reader.start();
                     try {
-                        text = this.getLoginMessages(window);
+                        String pageText = read.get(5, TimeUnit.SECONDS);
+                        if (!pageText.isEmpty()) {
+                            text = pageText;
+                        }
                         error = null;
                     }
-                    catch (Exception exception) {
+                    catch (ExecutionException exception) {
                         error = exception;
                     }
-                    if (!text.isEmpty() || System.currentTimeMillis() >= deadline) {
+                    catch (TimeoutException exception) {
+                        // the page no longer answers
+                        error = exception;
+                        break;
+                    }
+                    if (System.currentTimeMillis() >= deadline) {
                         break;
                     }
                     Thread.sleep(1000);

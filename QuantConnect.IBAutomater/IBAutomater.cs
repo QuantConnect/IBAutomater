@@ -286,9 +286,6 @@ namespace QuantConnect.IBAutomater
                 }
 
                 _process = null;
-                _ibAutomaterInitializeEvent.Reset();
-                _loginMessagesEvent.Reset();
-                _accountTaskResult = null;
                 _isRestartLoginRefused = false;
 
                 if (IsLinux)
@@ -322,6 +319,11 @@ namespace QuantConnect.IBAutomater
 
                 lock (_logLocker)
                 {
+                    // after any read of the previous launch's log, so this launch can't inherit its result
+                    _ibAutomaterInitializeEvent.Reset();
+                    _loginMessagesEvent.Reset();
+                    _accountTaskResult = null;
+
                     if (File.Exists(_ibGatewayLogFileName))
                     {
                         try
@@ -459,15 +461,19 @@ namespace QuantConnect.IBAutomater
 
                     if (_lastStartResult.HasError)
                     {
-                        var result = _lastStartResult;
+                        var status = _lastStartResult;
                         // the login messages text, read in the same batch of log lines, is only in the start's result
-                        var status = result.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired ? new StartResult(result.ErrorCode) : result;
+                        if (status.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired)
+                        {
+                            status = new StartResult(status.ErrorCode);
+                        }
                         message = $"IBAutomater error - Code: {status.ErrorCode} Message: {status.ErrorMessage}";
                         OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
 
-                        if (result.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired)
+                        // the log reader can latch the account-task failure while the status is published
+                        if (_accountTaskResult != null)
                         {
-                            // the Java agent logs the text of the gateway's login messages window once its page renders
+                            // the Java agent logs the text of the gateway's login messages window about 25 seconds after it opens
                             var deadline = DateTime.UtcNow.AddSeconds(30);
                             var waitHandles = new WaitHandle[] { _loginMessagesEvent, _shutdownEvent };
                             while (DateTime.UtcNow < deadline && WaitHandle.WaitAny(waitHandles, TimeSpan.FromSeconds(1)) == WaitHandle.WaitTimeout)
@@ -478,12 +484,10 @@ namespace QuantConnect.IBAutomater
                                     deadline = DateTime.UtcNow.AddSeconds(2);
                                 }
                             }
-
-                            // the log reader keeps it as the last start result, so the exit handlers get it too
-                            result = _accountTaskResult ?? result;
                         }
 
-                        return result;
+                        // the log reader keeps the account-task failure as the last start result, so the exit handlers get it too
+                        return _lastStartResult;
                     }
                 }
             }
@@ -584,6 +588,8 @@ namespace QuantConnect.IBAutomater
                         // the failure of this launch, whatever the gateway logs after it
                         _accountTaskResult ??= new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
                         _lastStartResult = _accountTaskResult;
+                        // it ends an auto-restart: the relaunched gateway's exit is handled as a normal one
+                        _isRestartInProgress = false;
                     }
                     else if (text.Contains("invalid characters in credentials", StringComparison.InvariantCultureIgnoreCase))
                     {
@@ -718,6 +724,12 @@ namespace QuantConnect.IBAutomater
         private void OnProcessExited(object sender, EventArgs e)
         {
             OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IBGateway process exited"));
+
+            if (_accountTaskResult != null)
+            {
+                // the exit handlers report the last start result: it includes the text the gateway logged right before exiting
+                LogReaderTimerCallback(null);
+            }
 
             if (_isRestartInProgress)
             {

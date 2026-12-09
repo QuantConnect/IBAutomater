@@ -39,19 +39,25 @@ public class LoginMessagesWindowTest {
         + " and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.";
 
     /**
-     * Stands for the page, which renders its text the given time after the window opens
+     * Stands for the page, which shows its loading text until it renders its text, the given time after the window opens
      */
     public static class Page {
+        private final String loadingText;
         private final String text;
         private final long renderTime;
 
         Page(String text, long renderMillis) {
+            this("", text, renderMillis);
+        }
+
+        Page(String loadingText, String text, long renderMillis) {
+            this.loadingText = loadingText;
             this.text = text;
             this.renderTime = System.currentTimeMillis() + renderMillis;
         }
 
         String text() {
-            return System.currentTimeMillis() < this.renderTime ? "" : this.text;
+            return System.currentTimeMillis() < this.renderTime ? this.loadingText : this.text;
         }
     }
 
@@ -64,6 +70,29 @@ public class LoginMessagesWindowTest {
 
         public String text() {
             return this.page.text();
+        }
+    }
+
+    /**
+     * Stands for a frame whose renderer never answers
+     */
+    public static class StalledFrame extends Frame {
+        volatile Boolean readOnDaemonThread;
+
+        StalledFrame() {
+            super(null);
+        }
+
+        @Override
+        public String text() {
+            this.readOnDaemonThread = Thread.currentThread().isDaemon();
+            while (true) {
+                try {
+                    Thread.sleep(Long.MAX_VALUE);
+                }
+                catch (InterruptedException exception) {
+                }
+            }
         }
     }
 
@@ -171,8 +200,8 @@ public class LoginMessagesWindowTest {
         // the login fails at once, the start doesn't wait for the page
         assertTrue(readLog().contains(ACCOUNT_TASK_REQUIRED));
 
-        // the handler reads the page from 15 seconds after the window opens, until it has text or for 25 seconds
-        for (int i = 0; i < 300; i++) {
+        // the handler reads the page from 15 seconds after the window opens, until 25 seconds after it
+        for (int i = 0; i < 400; i++) {
             Optional<String> loginMessages = readLog().stream().filter(line -> line.startsWith("Login messages:")).findFirst();
             if (loginMessages.isPresent()) {
                 return loginMessages.get();
@@ -203,6 +232,20 @@ public class LoginMessagesWindowTest {
     @Test
     public void LogsTheTextOfAPageRenderedAfterTheFirstRead() throws Exception {
         assertEquals(LOGGED_TEXT, openLoginMessagesDialog(browserView(new Page(PAGE_TEXT, 17000))));
+    }
+
+    @Test
+    public void LogsTheTextOfAPageRenderedAfterItsLoadingText() throws Exception {
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(browserView(new Page("Loading…", PAGE_TEXT, 17000))));
+    }
+
+    @Test
+    public void LogsNoTextWhenThePageStalls() throws Exception {
+        StalledFrame frame = new StalledFrame();
+        assertEquals("Login messages: ", openLoginMessagesDialog(new BrowserView(new Browser(frame))));
+        // the stalled read can't keep the gateway alive
+        assertTrue(frame.readOnDaemonThread);
+        assertTrue(readLog().stream().anyMatch(line -> line.startsWith("Error: java.util.concurrent.TimeoutException")));
     }
 
     @Test
