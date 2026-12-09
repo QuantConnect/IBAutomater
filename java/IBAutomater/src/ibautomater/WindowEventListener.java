@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -79,6 +80,7 @@ public class WindowEventListener implements AWTEventListener {
     private boolean loginCompleted = false;
     private boolean twoFactorMaximumAttemptsReported = false;
     private final long loginMessagesLoadMillis = 15000;
+    private final long loginMessagesTimeoutMillis = 25000;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -194,7 +196,7 @@ public class WindowEventListener implements AWTEventListener {
 
     /**
      * Detects and handles the login messages window.
-     * - fails the login, then logs the text of the window's web page once loaded
+     * - fails the login, then logs the text of the window's web page once rendered
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -217,28 +219,75 @@ public class WindowEventListener implements AWTEventListener {
 
         // the window holds a web page, loaded after it opens, which tells the task IB asks for
         new Thread(() -> {
+            long deadline = System.currentTimeMillis() + this.loginMessagesTimeoutMillis;
             String text = "";
+            Exception error = null;
             try {
                 Thread.sleep(this.loginMessagesLoadMillis);
-                for (Component component : Common.getComponents(window)) {
-                    // the gateway brings JxBrowser, which IBAutomater isn't built against
-                    if (!component.getClass().getSimpleName().equals("BrowserView")) {
-                        continue;
+                // the page can render its text later still
+                while (true) {
+                    try {
+                        text = this.getLoginMessages(window);
+                        error = null;
                     }
-                    Object browser = component.getClass().getMethod("getBrowser").invoke(component);
-                    Optional<?> mainFrame = (Optional<?>) browser.getClass().getMethod("mainFrame").invoke(browser);
-                    if (mainFrame.isPresent()) {
-                        Object frame = mainFrame.get();
-                        text = ((String) frame.getClass().getMethod("text").invoke(frame)).replaceAll("\\s+", " ").trim();
+                    catch (Exception exception) {
+                        error = exception;
                     }
+                    if (!text.isEmpty() || System.currentTimeMillis() >= deadline) {
+                        break;
+                    }
+                    Thread.sleep(1000);
                 }
             }
-            catch (Exception exception) {
-                this.automater.logError(exception);
+            catch (InterruptedException exception) {
+            }
+            if (error != null) {
+                this.automater.logError(error);
             }
             this.automater.logMessage("Login messages: " + text);
         }).start();
         return true;
+    }
+
+    /**
+     * Gets the text of the web page of the login messages window.
+     *
+     * @param window The window instance
+     *
+     * @return Returns the text of the page, empty if it has none yet
+     */
+    private String getLoginMessages(Window window) throws Exception {
+        for (Component component : Common.getComponents(window)) {
+            // the gateway brings JxBrowser and JavaFX, which IBAutomater isn't built against
+            String name = component.getClass().getSimpleName();
+            if (name.equals("BrowserView")) {
+                Object browser = component.getClass().getMethod("getBrowser").invoke(component);
+                Optional<?> mainFrame = (Optional<?>) browser.getClass().getMethod("mainFrame").invoke(browser);
+                if (mainFrame.isPresent()) {
+                    Object frame = mainFrame.get();
+                    return ((String) frame.getClass().getMethod("text").invoke(frame)).replaceAll("\\s+", " ").trim();
+                }
+            }
+            else if (name.equals("JFXPanel")) {
+                // the gateway's web view when JxBrowser isn't allowed, read on the JavaFX thread
+                FutureTask<Object> read = new FutureTask<>(() -> {
+                    Object scene = component.getClass().getMethod("getScene").invoke(component);
+                    Object root = scene == null ? null : scene.getClass().getMethod("getRoot").invoke(scene);
+                    Object webView = root == null ? null : root.getClass().getMethod("lookup", String.class).invoke(root, ".web-view");
+                    if (webView == null) {
+                        return null;
+                    }
+                    Object engine = webView.getClass().getMethod("getEngine").invoke(webView);
+                    return engine.getClass().getMethod("executeScript", String.class).invoke(engine, "document.body ? document.body.innerText : ''");
+                });
+                Class.forName("javafx.application.Platform").getMethod("runLater", Runnable.class).invoke(null, read);
+                Object text = read.get(5, TimeUnit.SECONDS);
+                if (text instanceof String) {
+                    return ((String) text).replaceAll("\\s+", " ").trim();
+                }
+            }
+        }
+        return "";
     }
 
     /**

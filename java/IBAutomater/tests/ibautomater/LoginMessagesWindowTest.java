@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Optional;
+import javafx.application.Platform;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JPanel;
@@ -36,15 +37,32 @@ public class LoginMessagesWindowTest {
     private static final String ACCOUNT_TASK_REQUIRED = "Login failed: a user account-task is required. Please download the IB Gateway"
         + " and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.";
 
-    public static class Frame {
+    /**
+     * Stands for the page, which renders its text the given time after the window opens
+     */
+    public static class Page {
         private final String text;
+        private final long renderTime;
 
-        Frame(String text) {
+        Page(String text, long renderMillis) {
             this.text = text;
+            this.renderTime = System.currentTimeMillis() + renderMillis;
+        }
+
+        String text() {
+            return System.currentTimeMillis() < this.renderTime ? "" : this.text;
+        }
+    }
+
+    public static class Frame {
+        private final Page page;
+
+        Frame(Page page) {
+            this.page = page;
         }
 
         public String text() {
-            return this.text;
+            return this.page.text();
         }
     }
 
@@ -75,27 +93,83 @@ public class LoginMessagesWindowTest {
         }
     }
 
-    private static JDialog createLoginMessagesDialog(Frame frame) {
-        JDialog dialog = new JDialog();
-        dialog.setTitle("Login Messages");
-        JPanel panel = new JPanel();
-        panel.add(new BrowserView(new Browser(frame)));
-        dialog.setContentPane(panel);
-        return dialog;
+    public static class WebEngine {
+        private final Page page;
+
+        WebEngine(Page page) {
+            this.page = page;
+        }
+
+        public Object executeScript(String script) {
+            // like JavaFX's
+            if (!Platform.isFxApplicationThread()) {
+                throw new IllegalStateException("Not on FX application thread");
+            }
+            return this.page.text();
+        }
+    }
+
+    public static class WebView {
+        private final WebEngine engine;
+
+        WebView(WebEngine engine) {
+            this.engine = engine;
+        }
+
+        public WebEngine getEngine() {
+            return this.engine;
+        }
+
+        public Object lookup(String selector) {
+            return selector.equals(".web-view") ? this : null;
+        }
+    }
+
+    public static class Scene {
+        private final WebView root;
+
+        Scene(WebView root) {
+            this.root = root;
+        }
+
+        public WebView getRoot() {
+            return this.root;
+        }
     }
 
     /**
-     * Opens the window and returns the log line with the text of its page
+     * Stands for the JavaFX panel, which the gateway shows the page in when JxBrowser isn't allowed
      */
-    private static String openLoginMessagesDialog(Frame frame) throws Exception {
+    public static class JFXPanel extends JComponent {
+        private final Scene scene;
+
+        JFXPanel(Scene scene) {
+            this.scene = scene;
+        }
+
+        public Scene getScene() {
+            return this.scene;
+        }
+    }
+
+    /**
+     * Opens a login messages window showing the given view and returns the log line with the text of its page
+     */
+    private static String openLoginMessagesDialog(JComponent view) throws Exception {
+        JDialog dialog = new JDialog();
+        dialog.setTitle("Login Messages");
+        JPanel panel = new JPanel();
+        panel.add(view);
+        dialog.setContentPane(panel);
+
         WindowEventListener listener = new WindowEventListener(new IBAutomater("user", "password", "paper", 4002, false, false));
-        listener.eventDispatched(new WindowEvent(createLoginMessagesDialog(frame), WindowEvent.WINDOW_OPENED));
+        listener.eventDispatched(new WindowEvent(dialog, WindowEvent.WINDOW_OPENED));
 
         // the login fails at once, the start doesn't wait for the page
         assertTrue(readLog().contains(ACCOUNT_TASK_REQUIRED));
 
-        // the handler waits 15 seconds for the page to load
-        for (int i = 0; i < 250; i++) {
+        // the handler reads the page from 15 seconds after the window opens, until it has text or for 25 seconds
+        for (int i = 0; i < 300; i++) {
             Optional<String> loginMessages = readLog().stream().filter(line -> line.startsWith("Login messages:")).findFirst();
             if (loginMessages.isPresent()) {
                 return loginMessages.get();
@@ -105,21 +179,36 @@ public class LoginMessagesWindowTest {
         throw new AssertionError("The login messages weren't logged");
     }
 
+    private static BrowserView browserView(Page page) {
+        return new BrowserView(new Browser(new Frame(page)));
+    }
+
     private static List<String> readLog() throws Exception {
         return Files.readAllLines(Paths.get("IBAutomater.log"));
     }
 
+    private static final String PAGE_TEXT = "Account Management\n\nRequired to continue\n"
+        + "Account Protection with Secure Login System\n  Complete\nResume Login";
+    private static final String LOGGED_TEXT = "Login messages: Account Management Required to continue Account Protection with Secure Login System"
+        + " Complete Resume Login";
+
     @Test
     public void LogsTheTextOfThePage() throws Exception {
-        String loginMessages = openLoginMessagesDialog(new Frame("Account Management\n\nRequired to continue\n"
-            + "Account Protection with Secure Login System\n  Complete\nResume Login"));
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(browserView(new Page(PAGE_TEXT, 0))));
+    }
 
-        assertEquals("Login messages: Account Management Required to continue Account Protection with Secure Login System"
-            + " Complete Resume Login", loginMessages);
+    @Test
+    public void LogsTheTextOfAPageRenderedAfterTheFirstRead() throws Exception {
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(browserView(new Page(PAGE_TEXT, 17000))));
+    }
+
+    @Test
+    public void LogsTheTextOfTheJavaFxPage() throws Exception {
+        assertEquals(LOGGED_TEXT, openLoginMessagesDialog(new JFXPanel(new Scene(new WebView(new WebEngine(new Page(PAGE_TEXT, 0)))))));
     }
 
     @Test
     public void LogsNoTextWhenThePageHasNoFrame() throws Exception {
-        assertEquals("Login messages: ", openLoginMessagesDialog(null));
+        assertEquals("Login messages: ", openLoginMessagesDialog(new BrowserView(new Browser(null))));
     }
 }

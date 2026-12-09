@@ -14,7 +14,10 @@
 */
 
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -84,24 +87,125 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.IsRunning(), Is.False);
         }
 
+        private const string AccountTaskFailure = "Login failed: a user account-task is required. Please download the IB Gateway"
+            + " and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.";
+        private const string WaitForShutdown = "while [ -d \"$directory\" ] && [ ! -f \"$directory/shutdown\" ]; do sleep 0.1; done\n";
+        private static readonly string AccountTaskErrorMessage = new StartResult(ErrorCode.LoginFailedAccountTasksRequired).ErrorMessage;
+
+        // the start runs the IBAutomater.sh of the working directory: this one stands for a gateway whose Java agent
+        // writes the given lines of script to its log, $directory being the gateway's
+        private void WriteGateway(string script)
+        {
+            File.WriteAllText(Path.Combine(_workingDirectory, "IBAutomater.sh"), "#!/bin/bash\ndirectory=$(dirname \"$1\")\n" + script);
+        }
+
+        private static string Log(params string[] lines)
+        {
+            return $"printf '%s\\n' {string.Join(" ", lines.Select(line => $"'{line}'"))} >> \"$directory/IBAutomater.log\"\n";
+        }
+
         [TestCase("Login messages: Required to continue Account Protection with Secure Login System",
             " - Login messages: Required to continue Account Protection with Secure Login System")]
         [TestCase("Login messages: ", "")]
+        // page text holding messages of the gateway's log
+        [TestCase("Login messages: Waiting for 2FA confirmation Second Factor Authentication [WINDOW_OPENED] Existing session detected"
+            + " Configuration settings updated", " - Login messages: Waiting for 2FA confirmation Second Factor Authentication [WINDOW_OPENED]"
+            + " Existing session detected Configuration settings updated")]
         public void StartReportsTheLoginMessagesOfARequiredAccountTask(string loginMessages, string expectedErrorMessageEnd)
         {
-            // a gateway whose login stops at the login messages window: the Java agent fails the login at once,
-            // then logs the text of the window once its page loads
-            File.WriteAllText(Path.Combine(_workingDirectory, "IBAutomater.sh"),
-                "#!/bin/bash\ndirectory=$(dirname \"$1\")\n" +
-                "echo 'Login failed: a user account-task is required. Please download the IB Gateway and follow the instructions" +
-                " provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.' > \"$directory/IBAutomater.log\"\n" +
-                $"sleep 3\necho '{loginMessages}' >> \"$directory/IBAutomater.log\"\n" +
-                "while [ -d \"$directory\" ] && [ ! -f \"$directory/shutdown\" ]; do sleep 0.1; done\n");
+            // the Java agent fails the login at once, then logs the text of the window once its page renders
+            WriteGateway(Log(AccountTaskFailure) + "sleep 3\n" + Log(loginMessages) + WaitForShutdown);
+            var output = new ConcurrentQueue<string>();
+            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
 
             var result = _automater.Start(false);
 
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-            Assert.That(result.ErrorMessage, Is.EqualTo(new StartResult(ErrorCode.LoginFailedAccountTasksRequired).ErrorMessage + expectedErrorMessageEnd));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + expectedErrorMessageEnd));
+            // the page text isn't the gateway's status
+            Assert.That(output, Has.None.Contains("Login messages"));
+            Assert.That(output, Has.One.EqualTo($"IBAutomater error - Code: LoginFailedAccountTasksRequired Message: {AccountTaskErrorMessage}"));
+        }
+
+        [Test]
+        public void StartKeepsTheAccountTaskFailureWhileWaitingForItsText()
+        {
+            WriteGateway(Log(AccountTaskFailure) + "sleep 2\n" + Log("Unknown message window detected: Login Messages") + "sleep 1\n"
+                + Log("Login messages: Required to continue") + WaitForShutdown);
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(_automater.Start(false).ErrorMessage, Is.EqualTo(result.ErrorMessage));
+        }
+
+        [Test]
+        public void StartReportsTheAccountTaskFailureOnceTheGatewayExitsWithoutItsText()
+        {
+            WriteGateway(Log(AccountTaskFailure) + "sleep 2\n");
+
+            var stopwatch = Stopwatch.StartNew();
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
+            Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
+        }
+
+        [Test]
+        public void ShutdownEndsTheWaitForTheTextOfTheAccountTask()
+        {
+            WriteGateway(Log(AccountTaskFailure) + WaitForShutdown);
+            var failed = new ManualResetEventSlim();
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data.StartsWith("IBAutomater error - Code: LoginFailedAccountTasksRequired", StringComparison.InvariantCulture))
+                {
+                    failed.Set();
+                }
+            };
+
+            var start = Task.Run(() => _automater.Start(false));
+            Assert.That(failed.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            var shutdown = Task.Run(_automater.Shutdown);
+
+            Assert.That(start.Wait(TimeSpan.FromSeconds(5)), Is.True, "Start() waited for the text after the shutdown");
+            Assert.That(start.Result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(shutdown.Wait(TimeSpan.FromSeconds(30)), Is.True);
+        }
+
+        [Test]
+        public void RestartReportsTheAccountTaskFailureOnceTheRelaunchedGatewayExits()
+        {
+            // the gateway logs in, then restarts; the relaunched one stops at the login messages window and exits
+            WriteGateway("if [ -f \"$directory/restarted\" ]; then\n" + Log(AccountTaskFailure) + "sleep 2\nexit\nfi\n"
+                + "touch \"$directory/restarted\"\n" + Log("Configuration settings updated.") + "sleep 2\n" + Log("Restart in progress") + "sleep 2\n");
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) => exited.Set();
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(20)), Is.True, "the restart waited for the text after the gateway exited");
+            var result = _automater.Start(false);
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
+        }
+
+        [Test]
+        public void StartReadsTheLogOfItsGatewayFromTheFirstLine()
+        {
+            // the first gateway times out its 2FA after three lines, the next one writes four lines before the first read
+            WriteGateway("if [ -f \"$directory/started\" ]; then\n"
+                + Log(AccountTaskFailure, "Window event: Login Messages", "Window event: IB Gateway", "Configuration settings updated.") + "exit\nfi\n"
+                + "touch \"$directory/started\"\n" + Log("Window event: Login", "Window event: Second Factor Authentication", "2FA maximum attempts reached"));
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) => exited.Set();
+
+            Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(ErrorCode.TwoFactorConfirmationTimeout));
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+
+            Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
         }
 
         [Test]
