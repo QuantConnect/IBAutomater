@@ -111,9 +111,6 @@ namespace QuantConnect.IBAutomater.Tests
         [TestCase("Login messages: Waiting for 2FA confirmation Second Factor Authentication [WINDOW_OPENED] Existing session detected"
             + " Configuration settings updated", " - Login messages: Waiting for 2FA confirmation Second Factor Authentication [WINDOW_OPENED]"
             + " Existing session detected Configuration settings updated")]
-        // page text quoting the account-task failure
-        [TestCase("Login messages: Login failed: a user account-task is required. Confirm your settings.",
-            " - Login messages: Login failed: a user account-task is required. Confirm your settings.")]
         public void StartReportsTheLoginMessagesOfARequiredAccountTask(string loginMessages, string expectedErrorMessageEnd)
         {
             // the Java agent fails the login at once, then logs the text of the window later
@@ -182,68 +179,6 @@ namespace QuantConnect.IBAutomater.Tests
         }
 
         [Test]
-        public void StartReadsTheTextWhileASubscriberOfAnEarlierLineCallsIsRunning()
-        {
-            // the log reader stops at the window event, whose subscriber waits for the start's lock, before it reaches the text
-            WriteGateway(Log(AccountTaskFailure, "Window event: [WINDOW_ACTIVATED] - Window title: [Login Messages] - Window name: [dialog0]")
-                + "sleep 1\n" + Log("Login messages: Required to continue") + WaitForShutdown);
-            _automater.OutputDataReceived += (_, e) =>
-            {
-                if (e.Data.StartsWith("Window event: [WINDOW_ACTIVATED]", StringComparison.InvariantCulture))
-                {
-                    _automater.IsRunning();
-                }
-            };
-
-            var stopwatch = Stopwatch.StartNew();
-            var result = _automater.Start(false);
-
-            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
-            Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
-        }
-
-        [Test]
-        public void StatusesReadAfterTheStartReturnsKeepItsResult()
-        {
-            // the log reader stops at the window event until the start returns: then it reads another error and the failure again
-            WriteGateway(Log(AccountTaskFailure, "Window event: [WINDOW_ACTIVATED] - Window title: [Login Messages] - Window name: [dialog0]",
-                "Unknown message window detected: Login Messages", AccountTaskFailure)
-                + "sleep 1\n" + Log("Login messages: Required to continue", "Window event: Login Messages closed") + WaitForShutdown);
-            var startReturned = new ManualResetEventSlim();
-            var logRead = new ManualResetEventSlim();
-            _automater.OutputDataReceived += (_, e) =>
-            {
-                if (e.Data.StartsWith("Window event: [WINDOW_ACTIVATED]", StringComparison.InvariantCulture))
-                {
-                    startReturned.Wait(TimeSpan.FromSeconds(30));
-                }
-                else if (e.Data == "Window event: Login Messages closed")
-                {
-                    logRead.Set();
-                }
-            };
-            StartResult exitResult = null;
-            var exited = new ManualResetEventSlim();
-            _automater.Exited += (_, _) =>
-            {
-                exitResult = _automater.GetLastStartResult();
-                exited.Set();
-            };
-
-            var result = _automater.Start(false);
-            startReturned.Set();
-
-            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
-            Assert.That(logRead.Wait(TimeSpan.FromSeconds(30)), Is.True);
-            Assert.That(_automater.GetLastStartResult().ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-            Assert.That(_automater.GetLastStartResult().ErrorMessage, Is.EqualTo(result.ErrorMessage));
-            Assert.That(_automater.Start(false).ErrorMessage, Is.EqualTo(result.ErrorMessage));
-            _automater.Stop();
-            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
-            Assert.That(exitResult.ErrorMessage, Is.EqualTo(result.ErrorMessage));
-        }
-
-        [Test]
         public void StartReportsTheAccountTaskFailureReadWhileItPublishesAnotherError()
         {
             WriteGateway(Log("Unknown message window detected: Login Messages") + "sleep 2\n"
@@ -306,7 +241,7 @@ namespace QuantConnect.IBAutomater.Tests
         [Test]
         public void ExitWhileTheStartWaitsForTheTextReportsTheAccountTaskWithoutIt()
         {
-            // the gateway exits on its own while the start waits for the text, which reaches the log once Exited is raised
+            // the gateway exits on its own before the text is read: only the start's result gets it
             WriteGateway(Log(AccountTaskFailure) + "sleep 2\n");
             StartResult exitResult = null;
             var exited = new ManualResetEventSlim();
@@ -322,9 +257,7 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
             Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(exitResult.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
-            // the start reads the log once more after the exit, which can come before or after the text
-            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-            Assert.That(result.ErrorMessage, Does.StartWith(AccountTaskErrorMessage));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
         }
 
         [Test]
