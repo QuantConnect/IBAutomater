@@ -111,6 +111,9 @@ namespace QuantConnect.IBAutomater.Tests
         [TestCase("Login messages: Waiting for 2FA confirmation Second Factor Authentication [WINDOW_OPENED] Existing session detected"
             + " Configuration settings updated", " - Login messages: Waiting for 2FA confirmation Second Factor Authentication [WINDOW_OPENED]"
             + " Existing session detected Configuration settings updated")]
+        // page text quoting the account-task failure
+        [TestCase("Login messages: Login failed: a user account-task is required. Confirm your settings.",
+            " - Login messages: Login failed: a user account-task is required. Confirm your settings.")]
         public void StartReportsTheLoginMessagesOfARequiredAccountTask(string loginMessages, string expectedErrorMessageEnd)
         {
             // the Java agent fails the login at once, then logs the text of the window later
@@ -197,6 +200,47 @@ namespace QuantConnect.IBAutomater.Tests
 
             Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
             Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
+        }
+
+        [Test]
+        public void StatusesReadAfterTheStartReturnsKeepItsResult()
+        {
+            // the log reader stops at the window event until the start returns: then it reads another error and the failure again
+            WriteGateway(Log(AccountTaskFailure, "Window event: [WINDOW_ACTIVATED] - Window title: [Login Messages] - Window name: [dialog0]",
+                "Unknown message window detected: Login Messages", AccountTaskFailure)
+                + "sleep 1\n" + Log("Login messages: Required to continue", "Window event: Login Messages closed") + WaitForShutdown);
+            var startReturned = new ManualResetEventSlim();
+            var logRead = new ManualResetEventSlim();
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data.StartsWith("Window event: [WINDOW_ACTIVATED]", StringComparison.InvariantCulture))
+                {
+                    startReturned.Wait(TimeSpan.FromSeconds(30));
+                }
+                else if (e.Data == "Window event: Login Messages closed")
+                {
+                    logRead.Set();
+                }
+            };
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult = _automater.GetLastStartResult();
+                exited.Set();
+            };
+
+            var result = _automater.Start(false);
+            startReturned.Set();
+
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(logRead.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(_automater.GetLastStartResult().ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(_automater.GetLastStartResult().ErrorMessage, Is.EqualTo(result.ErrorMessage));
+            Assert.That(_automater.Start(false).ErrorMessage, Is.EqualTo(result.ErrorMessage));
+            _automater.Stop();
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(exitResult.ErrorMessage, Is.EqualTo(result.ErrorMessage));
         }
 
         [Test]

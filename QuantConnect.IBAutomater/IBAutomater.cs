@@ -47,6 +47,9 @@ namespace QuantConnect.IBAutomater
         private readonly object _locker = new object();
         private Process _process;
         private StartResult _lastStartResult = StartResult.Success;
+        // the account-task failure a start returned, with or without its text: unrecoverable, so it's kept
+        // over the statuses the log reader can still read after it, such as the failure again without the text
+        private volatile StartResult _accountTaskStartResult;
         private readonly AutoResetEvent _ibAutomaterInitializeEvent = new AutoResetEvent(false);
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
@@ -265,13 +268,14 @@ namespace QuantConnect.IBAutomater
                     ibAutomaterPath = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), ibAutomaterPath);
                 }
 
-                if (_lastStartResult.HasError)
+                var lastStartResult = GetLastStartResult();
+                if (lastStartResult.HasError)
                 {
-                    if (_lastStartResult.ErrorCode != ErrorCode.TwoFactorConfirmationTimeout
-                        && _lastStartResult.ErrorCode != ErrorCode.InitializationTimeout)
+                    if (lastStartResult.ErrorCode != ErrorCode.TwoFactorConfirmationTimeout
+                        && lastStartResult.ErrorCode != ErrorCode.InitializationTimeout)
                     {
                         // IBAutomater errors are unrecoverable, except for 2FA and initialization timeouts
-                        return _lastStartResult;
+                        return lastStartResult;
                     }
 
                     _lastStartResult = StartResult.Success;
@@ -494,9 +498,9 @@ namespace QuantConnect.IBAutomater
                 result = new StartResult(result.ErrorCode, loginMessages);
             }
 
-            // the result this start returns, with or without the text, even if the log reader stored another error during the wait;
-            // set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock
-            _lastStartResult = result;
+            // the result this start returns, with or without the text, even if the log reader stores another status during the wait
+            // or after it; set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock
+            _accountTaskStartResult = result;
             return result;
         }
 
@@ -522,8 +526,8 @@ namespace QuantConnect.IBAutomater
 
             // only the lines the gateway has finished writing
             var lines = content.Substring(0, content.LastIndexOf('\n') + 1).Split('\n').Select(line => line.Trim()).ToList();
-            var failure = lines.FindLastIndex(line => line.Contains("Login failed", StringComparison.InvariantCultureIgnoreCase)
-                && line.Contains("user account-task is required", StringComparison.InvariantCultureIgnoreCase));
+            // the agent's line, which the page text can quote after its own prefix
+            var failure = lines.FindLastIndex(line => line.StartsWith("Login failed: a user account-task is required", StringComparison.InvariantCultureIgnoreCase));
             if (failure < 0)
             {
                 return null;
@@ -993,7 +997,7 @@ namespace QuantConnect.IBAutomater
         /// <returns>Returns the last start result instance</returns>
         public StartResult GetLastStartResult()
         {
-            return _lastStartResult;
+            return _accountTaskStartResult ?? _lastStartResult;
         }
 
         /// <summary>
