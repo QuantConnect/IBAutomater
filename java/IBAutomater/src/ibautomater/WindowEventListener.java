@@ -22,15 +22,19 @@ import java.awt.Window;
 import java.awt.event.AWTEventListener;
 import java.awt.event.WindowEvent;
 import java.io.File;
+import java.lang.reflect.Modifier;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -77,6 +81,8 @@ public class WindowEventListener implements AWTEventListener {
     // until the first login completes, a 2FA window closing is no proof of a confirmation
     private boolean loginCompleted = false;
     private boolean twoFactorMaximumAttemptsReported = false;
+    private final long loginMessagesLoadMillis = 15000;
+    private final long loginMessagesTimeoutMillis = 25000;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -192,6 +198,7 @@ public class WindowEventListener implements AWTEventListener {
 
     /**
      * Detects and handles the login messages window.
+     * - fails the login, then logs the text of the window's web page
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -205,13 +212,125 @@ public class WindowEventListener implements AWTEventListener {
 
         String title = Common.getTitle(window);
 
-        if (title != null && title.equals("Login Messages")) {
-            // this window has custom IB obfuscated components, we can't click around nor understand
-            this.automater.logMessage("Login failed: a user account-task is required. Please download"
-                    + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
-            return true;
+        if (title == null || !title.equals("Login Messages")) {
+            return false;
+        }
+
+        this.automater.logMessage("Login failed: a user account-task is required. Please download"
+                + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
+
+        // the window holds a web page, loaded after it opens, which tells the task IB asks for
+        new Thread(() -> {
+            long deadline = System.currentTimeMillis() + this.loginMessagesTimeoutMillis;
+            String text = "";
+            Exception error = null;
+            try {
+                Thread.sleep(this.loginMessagesLoadMillis);
+                // the page can render its text later still, after a loading text: the text it shows by the deadline is logged
+                while (true) {
+                    // JxBrowser's read can wait for its renderer with no timeout, so it runs on a thread that can't keep the gateway alive
+                    FutureTask<String> read = new FutureTask<>(() -> this.getLoginMessages(window));
+                    Thread reader = new Thread(read);
+                    reader.setDaemon(true);
+                    reader.start();
+                    try {
+                        // a slow read can still answer before the deadline, and a read can't delay the line past it
+                        String pageText = read.get(Math.max(deadline - System.currentTimeMillis(), 0), TimeUnit.MILLISECONDS);
+                        if (!pageText.isEmpty()) {
+                            text = pageText;
+                        }
+                        error = null;
+                    }
+                    catch (ExecutionException exception) {
+                        error = exception;
+                    }
+                    catch (TimeoutException exception) {
+                        // the page didn't answer by the deadline: the text of an earlier read is logged
+                        if (text.isEmpty()) {
+                            error = exception;
+                        }
+                        break;
+                    }
+                    long remaining = deadline - System.currentTimeMillis();
+                    if (remaining <= 0) {
+                        break;
+                    }
+                    Thread.sleep(Math.min(remaining, 1000));
+                }
+            }
+            catch (InterruptedException exception) {
+            }
+            if (error != null) {
+                this.automater.logError(error);
+            }
+            this.automater.logMessage("Login messages: " + text);
+        }).start();
+        return true;
+    }
+
+    /**
+     * Gets the text of the web page of the login messages window.
+     *
+     * @param window The window instance
+     *
+     * @return Returns the text of the page, empty if it has none yet
+     */
+    private String getLoginMessages(Window window) throws Exception {
+        for (Component component : Common.getComponents(window)) {
+            // the gateway brings JxBrowser and JavaFX, which IBAutomater isn't built against
+            if (component.getClass().getSimpleName().equals("BrowserView")) {
+                Object browser = invoke(component, "getBrowser");
+                Optional<?> mainFrame = (Optional<?>) invoke(browser, "mainFrame");
+                if (mainFrame.isPresent()) {
+                    return ((String) invoke(mainFrame.get(), "text")).replaceAll("\\s+", " ").trim();
+                }
+            }
+            else if (extendsClass(component, "javafx.embed.swing.JFXPanel")) {
+                // the gateway's web view when JxBrowser isn't allowed, a subclass of JFXPanel, read on the JavaFX thread
+                FutureTask<Object> read = new FutureTask<>(() -> {
+                    Object scene = invoke(component, "getScene");
+                    Object root = scene == null ? null : invoke(scene, "getRoot");
+                    Object webView = root == null ? null : invoke(root, "lookup", ".web-view");
+                    if (webView == null) {
+                        return null;
+                    }
+                    return invoke(invoke(webView, "getEngine"), "executeScript", "document.body ? document.body.innerText : ''");
+                });
+                Class.forName("javafx.application.Platform").getMethod("runLater", Runnable.class).invoke(null, read);
+                // the caller's wait, on the deadline, bounds this one
+                Object text = read.get();
+                if (text instanceof String) {
+                    return ((String) text).replaceAll("\\s+", " ").trim();
+                }
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Tells whether an object is an instance of the named class, which IBAutomater can't load itself
+     */
+    private static boolean extendsClass(Object object, String className) {
+        for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
+            if (type.getName().equals(className)) {
+                return true;
+            }
         }
         return false;
+    }
+
+    /**
+     * Calls a public method of an object, taking no argument or a string
+     */
+    private static Object invoke(Object object, String name, String... arguments) throws Exception {
+        // the gateway's classes, such as its JFXPanel, can be package-private: their methods are called through their public base class
+        Class<?> type = object.getClass();
+        while (!Modifier.isPublic(type.getModifiers())) {
+            type = type.getSuperclass();
+        }
+        Class<?>[] types = new Class<?>[arguments.length];
+        Arrays.fill(types, String.class);
+        return type.getMethod(name, types).invoke(object, (Object[]) arguments);
     }
 
     /**
