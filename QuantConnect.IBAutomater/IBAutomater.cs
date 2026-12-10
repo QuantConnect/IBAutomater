@@ -490,16 +490,14 @@ namespace QuantConnect.IBAutomater
             }
 
             var loginMessages = _loginMessages;
-            if (string.IsNullOrEmpty(loginMessages))
+            if (!string.IsNullOrEmpty(loginMessages))
             {
-                return result;
+                result = new StartResult(result.ErrorCode, loginMessages);
             }
 
-            result = new StartResult(result.ErrorCode, loginMessages);
-            lock (_logLocker)
-            {
-                _lastStartResult = result;
-            }
+            // the result this start returns, with or without the text, even if the log reader stored another error during the wait;
+            // set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock, such as in IsRunning()
+            _lastStartResult = result;
             return result;
         }
 

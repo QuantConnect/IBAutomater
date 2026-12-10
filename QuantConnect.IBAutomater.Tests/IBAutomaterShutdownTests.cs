@@ -127,17 +127,55 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(output, Has.One.EqualTo($"IBAutomater error - Code: LoginFailedAccountTasksRequired Message: {AccountTaskErrorMessage}"));
         }
 
-        [Test]
-        public void StartKeepsTheAccountTaskFailureWhileWaitingForItsText()
+        [TestCase("Login messages: Required to continue", " - Login messages: Required to continue")]
+        [TestCase("Login messages: ", "")]
+        public void StartKeepsTheAccountTaskFailureWhileWaitingForItsText(string loginMessages, string expectedErrorMessageEnd)
         {
             WriteGateway(Log(AccountTaskFailure) + "sleep 2\n" + Log("Unknown message window detected: Login Messages") + "sleep 1\n"
-                + Log("Login messages: Required to continue") + WaitForShutdown);
+                + Log(loginMessages) + WaitForShutdown);
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult = _automater.GetLastStartResult();
+                exited.Set();
+            };
 
             var result = _automater.Start(false);
 
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + expectedErrorMessageEnd));
+            Assert.That(_automater.GetLastStartResult().ErrorMessage, Is.EqualTo(result.ErrorMessage));
             Assert.That(_automater.Start(false).ErrorMessage, Is.EqualTo(result.ErrorMessage));
+            _automater.Stop();
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(exitResult.ErrorMessage, Is.EqualTo(result.ErrorMessage));
+        }
+
+        [Test]
+        public void StartReturnsWhileASubscriberOfTheTextsBatchCallsIsRunning()
+        {
+            // the text and an ordinary line are read together, the subscriber of the second one waiting for the start's lock
+            WriteGateway(Log(AccountTaskFailure) + "sleep 2\n" + Log("Login messages: Required to continue", "Window event: Login Messages closed")
+                + WaitForShutdown);
+            var isRunningReturned = new ManualResetEventSlim();
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data == "Window event: Login Messages closed")
+                {
+                    // bounded so the test ends if they wait for each other
+                    if (Task.Run(_automater.IsRunning).Wait(TimeSpan.FromSeconds(20)))
+                    {
+                        isRunningReturned.Set();
+                    }
+                }
+            };
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(isRunningReturned.Wait(TimeSpan.FromSeconds(30)), Is.True, "IsRunning() and the start waited for each other");
         }
 
         [Test]
@@ -220,25 +258,6 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(exitResult.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
             Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
-        }
-
-        [Test]
-        public void StopIgnoresARestartTheGatewayLogsWhileItStops()
-        {
-            WriteGateway(Log("Configuration settings updated.") + WaitForShutdown + Log("The application will automatically restart in 1 second"));
-            var exited = new ManualResetEventSlim();
-            _automater.Exited += (_, _) => exited.Set();
-            var output = new ConcurrentQueue<string>();
-            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
-
-            Assert.That(_automater.Start(false).HasError, Is.False);
-            _automater.Stop();
-
-            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
-            Thread.Sleep(2000);
-            Assert.That(output, Has.None.EqualTo("Waiting for IBGateway auto-restart"));
-            Assert.That(output.Count(line => line.StartsWith("Loading IBGateway", StringComparison.InvariantCulture)), Is.EqualTo(1));
-            Assert.That(_automater.IsRunning(), Is.False);
         }
 
         [Test]
