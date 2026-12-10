@@ -179,6 +179,27 @@ namespace QuantConnect.IBAutomater.Tests
         }
 
         [Test]
+        public void StartReadsTheTextWhileASubscriberOfAnEarlierLineCallsIsRunning()
+        {
+            // the log reader stops at the window event, whose subscriber waits for the start's lock, before it reaches the text
+            WriteGateway(Log(AccountTaskFailure, "Window event: [WINDOW_ACTIVATED] - Window title: [Login Messages] - Window name: [dialog0]")
+                + "sleep 1\n" + Log("Login messages: Required to continue") + WaitForShutdown);
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data.StartsWith("Window event: [WINDOW_ACTIVATED]", StringComparison.InvariantCulture))
+                {
+                    _automater.IsRunning();
+                }
+            };
+
+            var stopwatch = Stopwatch.StartNew();
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
+        }
+
+        [Test]
         public void StartReportsTheAccountTaskFailureReadWhileItPublishesAnotherError()
         {
             WriteGateway(Log("Unknown message window detected: Login Messages") + "sleep 2\n"
@@ -241,7 +262,7 @@ namespace QuantConnect.IBAutomater.Tests
         [Test]
         public void ExitWhileTheStartWaitsForTheTextReportsTheAccountTaskWithoutIt()
         {
-            // the gateway exits on its own before the text is read: only the start's result gets it
+            // the gateway exits on its own while the start waits for the text, which reaches the log once Exited is raised
             WriteGateway(Log(AccountTaskFailure) + "sleep 2\n");
             StartResult exitResult = null;
             var exited = new ManualResetEventSlim();
@@ -257,7 +278,9 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
             Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(exitResult.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
-            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+            // the start reads the log once more after the exit, which can come before or after the text
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Does.StartWith(AccountTaskErrorMessage));
         }
 
         [Test]

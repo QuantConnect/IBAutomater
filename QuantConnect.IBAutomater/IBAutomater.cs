@@ -48,9 +48,6 @@ namespace QuantConnect.IBAutomater
         private Process _process;
         private StartResult _lastStartResult = StartResult.Success;
         private readonly AutoResetEvent _ibAutomaterInitializeEvent = new AutoResetEvent(false);
-        // the text of the gateway's login messages window, logged by the Java agent after the account-task failure
-        private readonly ManualResetEvent _loginMessagesEvent = new ManualResetEvent(false);
-        private volatile string _loginMessages;
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
@@ -320,9 +317,6 @@ namespace QuantConnect.IBAutomater
 
                 lock (_logLocker)
                 {
-                    _loginMessagesEvent.Reset();
-                    _loginMessages = null;
-
                     if (File.Exists(_ibGatewayLogFileName))
                     {
                         try
@@ -384,6 +378,9 @@ namespace QuantConnect.IBAutomater
 
                 process.OutputDataReceived += SendTraceLog;
                 process.ErrorDataReceived += SendErrorLog;
+                // set before the subscribers run, so the start's wait for the login messages never raises Exited itself
+                var processExited = new ManualResetEventSlim();
+                process.Exited += (_, _) => processExited.Set();
                 process.Exited += OnProcessExited;
 
                 try
@@ -461,7 +458,7 @@ namespace QuantConnect.IBAutomater
                         var result = _lastStartResult;
                         if (result.ErrorCode == ErrorCode.LoginFailedAccountTasksRequired)
                         {
-                            result = AddLoginMessages(result, process);
+                            result = AddLoginMessages(result, processExited);
                         }
                         return result;
                     }
@@ -475,30 +472,69 @@ namespace QuantConnect.IBAutomater
         /// Waits for the text of the gateway's login messages window and adds it to the account-task failure,
         /// which becomes the last start result
         /// </summary>
-        private StartResult AddLoginMessages(StartResult result, Process process)
+        private StartResult AddLoginMessages(StartResult result, ManualResetEventSlim processExited)
         {
-            // the Java agent logs the text about 25 seconds after the window opens
+            // the Java agent logs the text about 25 seconds after the window opens; it is read from the log here,
+            // since the log reader can be held by a subscriber waiting for the start's lock, such as in IsRunning()
             var deadline = DateTime.UtcNow.AddSeconds(30);
-            var waitHandles = new WaitHandle[] { _loginMessagesEvent, _shutdownEvent };
-            while (DateTime.UtcNow < deadline && WaitHandle.WaitAny(waitHandles, TimeSpan.FromSeconds(1)) == WaitHandle.WaitTimeout)
+            string loginMessages;
+            while (true)
             {
-                if (process.HasExited && deadline > DateTime.UtcNow.AddSeconds(2))
+                // checked before the read, which then holds all the lines of a gateway that has exited
+                var exited = processExited.IsSet;
+                loginMessages = ReadLoginMessages();
+                if (loginMessages != null || exited || DateTime.UtcNow >= deadline || _shutdownEvent.WaitOne(TimeSpan.FromSeconds(1)))
                 {
-                    // the log reader, every second, reads the lines the gateway wrote before it exited
-                    deadline = DateTime.UtcNow.AddSeconds(2);
+                    break;
                 }
             }
 
-            var loginMessages = _loginMessages;
             if (!string.IsNullOrEmpty(loginMessages))
             {
                 result = new StartResult(result.ErrorCode, loginMessages);
             }
 
             // the result this start returns, with or without the text, even if the log reader stored another error during the wait;
-            // set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock, such as in IsRunning()
+            // set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock
             _lastStartResult = result;
             return result;
+        }
+
+        /// <summary>
+        /// Reads the text the Java agent logged after the last account-task failure of the gateway's log
+        /// </summary>
+        /// <returns>The text, empty if the window had none, or null if it isn't logged yet</returns>
+        private string ReadLoginMessages()
+        {
+            string content;
+            try
+            {
+                using (var fileStream = new FileStream(_ibGatewayLogFileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(fileStream))
+                {
+                    content = reader.ReadToEnd();
+                }
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+
+            // only the lines the gateway has finished writing
+            var lines = content.Substring(0, content.LastIndexOf('\n') + 1).Split('\n').Select(line => line.Trim()).ToList();
+            var failure = lines.FindLastIndex(line => line.Contains("Login failed", StringComparison.InvariantCultureIgnoreCase)
+                && line.Contains("user account-task is required", StringComparison.InvariantCultureIgnoreCase));
+            if (failure < 0)
+            {
+                return null;
+            }
+
+            var loginMessages = lines.Skip(failure + 1).FirstOrDefault(line => line.StartsWith("Login messages:", StringComparison.InvariantCultureIgnoreCase));
+            if (loginMessages == null)
+            {
+                return null;
+            }
+            return loginMessages.Length == "Login messages:".Length ? string.Empty : loginMessages;
         }
 
         /// <summary>
@@ -575,11 +611,6 @@ namespace QuantConnect.IBAutomater
                 // here and by the subscribers, such as a 2FA request
                 if (text.StartsWith("Login messages:", StringComparison.InvariantCultureIgnoreCase))
                 {
-                    if (text.Trim() != "Login messages:")
-                    {
-                        _loginMessages = text.Trim();
-                    }
-                    _loginMessagesEvent.Set();
                     return;
                 }
 
