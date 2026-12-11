@@ -304,6 +304,31 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(output, Has.One.EqualTo("Waiting for IBGateway auto-restart"));
         }
 
+        [TestCase(false, "False")]
+        [TestCase(true, "True -J-DCHANNEL=stable -J-DchannelChanged=false -J-Drestart=session")]
+        public void RestartLogsInOnlyWhenTheGatewayLeftNoAutoRestartFile(bool autoRestartFileLeft, string expectedRelaunch)
+        {
+            // the relaunched gateway records the Java agent's restart setting, the last line of its configuration, and
+            // the arguments after the configuration folder; the first one logs in, then restarts
+            var leaveAutoRestartFile = autoRestartFileLeft ? "mkdir -p \"$directory/session\"\ntouch \"$directory/session/autorestart\"\n" : string.Empty;
+            WriteGateway("if [ -f \"$directory/restarted\" ]; then\necho \"$(tail -n 1 \"${2##*=}\") ${*:4}\" > \"$directory/relaunch\"\n"
+                + Log("Configuration settings updated.") + WaitForShutdown + "exit\nfi\n"
+                + "touch \"$directory/restarted\"\n" + Log("Configuration settings updated.") + "sleep 2\n" + leaveAutoRestartFile
+                + Log("Restart in progress") + "sleep 2\n");
+            var restarted = new ManualResetEventSlim();
+            _automater.Restarted += (_, _) => restarted.Set();
+            var output = new ConcurrentQueue<string>();
+            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(restarted.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(File.ReadAllText(Path.Combine(_directory, "ibgateway", "relaunch")).Trim(), Is.EqualTo(expectedRelaunch));
+            Assert.That(output.Count(line => line.StartsWith("IB Gateway auto-restart could not be completed.", StringComparison.InvariantCulture)),
+                Is.EqualTo(autoRestartFileLeft ? 0 : 1));
+            Assert.That(_automater.IsRunning(), Is.True);
+        }
+
         [Test]
         public void StartAfterShutdownFails()
         {

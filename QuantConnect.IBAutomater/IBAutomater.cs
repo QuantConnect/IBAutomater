@@ -311,8 +311,26 @@ namespace QuantConnect.IBAutomater
                     return new StartResult(ErrorCode.JavaNotFound);
                 }
 
+                var autoRestartArguments = string.Empty;
+                if (isRestart)
+                {
+                    // Find autorestart file
+                    var autoRestartFilePath = Directory.GetFiles(ibGatewayVersionPath, "autorestart", SearchOption.AllDirectories).SingleOrDefault();
+                    if (autoRestartFilePath == null)
+                    {
+                        OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IB Gateway auto-restart could not be completed. " +
+                            "Starting gateway from zero. This could require 2FA confirmation."));
+                    }
+                    else
+                    {
+                        var sessionFolderName = Directory.GetParent(autoRestartFilePath).Name;
+                        autoRestartArguments = $" -J-DCHANNEL=stable -J-DchannelChanged=false -J-Drestart={sessionFolderName}";
+                    }
+                }
+
                 UpdateIbGatewayIniFile();
-                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, isRestart);
+                // without the autorestart file the Java agent has to log in: a gateway started from zero opens the login window
+                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, autoRestartArguments.Length > 0);
 
                 _timerLogReader.Change(Timeout.Infinite, Timeout.Infinite);
 
@@ -353,21 +371,7 @@ namespace QuantConnect.IBAutomater
                     arguments = $"{ibGatewayExecutablePath} {javaAgent} {arguments}";
                 }
 
-                if (isRestart)
-                {
-                    // Find autorestart file
-                    var autoRestartFilePath = Directory.GetFiles(ibGatewayVersionPath, "autorestart", SearchOption.AllDirectories).SingleOrDefault();
-                    if (autoRestartFilePath == null)
-                    {
-                        OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IB Gateway auto-restart could not be completed. " +
-                            "Starting gateway from zero. This could require 2FA confirmation."));
-                    }
-                    else
-                    {
-                        var sessionFolderName = Directory.GetParent(autoRestartFilePath).Name;
-                        arguments += $" -J-DCHANNEL=stable -J-DchannelChanged=false -J-Drestart={sessionFolderName}";
-                    }
-                }
+                arguments += autoRestartArguments;
 
                 var process = new Process
                 {
