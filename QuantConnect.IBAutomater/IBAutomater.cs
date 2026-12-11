@@ -55,6 +55,8 @@ namespace QuantConnect.IBAutomater
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
         private bool _isRestartLoginRefused;
+        // the start resumes the session the gateway saved for its auto-restart, instead of logging in with the credentials
+        private bool _isResumingSavedSession;
         private bool _isFirstStart = true;
         private volatile bool _isAuthenticating;
 
@@ -328,9 +330,11 @@ namespace QuantConnect.IBAutomater
                     }
                 }
 
+                _isResumingSavedSession = autoRestartArguments.Length > 0;
+
                 UpdateIbGatewayIniFile();
                 // without the autorestart file the Java agent has to log in: a gateway started from zero opens the login window
-                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, autoRestartArguments.Length > 0);
+                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, _isResumingSavedSession);
 
                 _timerLogReader.Change(Timeout.Infinite, Timeout.Infinite);
 
@@ -602,9 +606,10 @@ namespace QuantConnect.IBAutomater
                     {
                         _lastStartResult = new StartResult(ErrorCode.LoginFailed);
                     }
-                    else if (_isRestartInProgress)
+                    // a restart logging in with the credentials, outside the reset window, reports their rejection like any start
+                    else if (_isRestartInProgress && (_isResumingSavedSession || IsWithinScheduledServerResetTimes()))
                     {
-                        // IB refused the auto-restart's re-login of the saved session: handled like an expired auto-restart token,
+                        // IB refused the auto-restart's re-login of the saved session, or a login during the reset: handled like an expired auto-restart token,
                         // the relaunched gateway is stopped and reported as exited, so the client can retry with a full login
                         _isRestartInProgress = false;
                         // the same gateway can refuse it again until it's stopped, which is not a failed login of the credentials either

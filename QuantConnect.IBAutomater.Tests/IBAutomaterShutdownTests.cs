@@ -329,6 +329,50 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.IsRunning(), Is.True);
         }
 
+        [TestCase(false, false, ErrorCode.LoginFailed)]
+        [TestCase(true, false, ErrorCode.None)]
+        [TestCase(false, true, ErrorCode.None)]
+        public void RestartReportsARejectedLoginOnlyWhenItLoggedInOutsideTheReset(bool autoRestartFileLeft, bool withinReset, ErrorCode expectedError)
+        {
+            // the first gateway logs in, then restarts; IB refuses the relaunched one's login, of the credentials without the
+            // autorestart file: a rejection outside the reset is a failed login, a refused saved session or reset can be retried
+            _automater.Dispose();
+            _automater = new ResetWindowAutomater(Path.Combine(_directory, "ibgateway"), withinReset);
+            var leaveAutoRestartFile = autoRestartFileLeft ? "mkdir -p \"$directory/session\"\ntouch \"$directory/session/autorestart\"\n" : string.Empty;
+            WriteGateway("if [ -f \"$directory/restarted\" ]; then\n" + Log("Login failed: Unrecognized Username or Password") + "sleep 2\nexit\nfi\n"
+                + "touch \"$directory/restarted\"\n" + Log("Configuration settings updated.") + "sleep 2\n" + leaveAutoRestartFile
+                + Log("Restart in progress") + "sleep 2\n");
+            var restarted = new ManualResetEventSlim();
+            _automater.Restarted += (_, _) => restarted.Set();
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult = _automater.GetLastStartResult();
+                exited.Set();
+            };
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(expectedError));
+            Assert.That(restarted.IsSet, Is.False);
+            Assert.That(_automater.IsRunning(), Is.False);
+        }
+
+        private class ResetWindowAutomater : IBAutomater
+        {
+            private readonly bool _withinReset;
+
+            public ResetWindowAutomater(string gatewayDirectory, bool withinReset)
+                : base(gatewayDirectory, "1034", "user", "password", "paper", 4002, false)
+            {
+                _withinReset = withinReset;
+            }
+
+            public override bool IsWithinScheduledServerResetTimes() => _withinReset;
+        }
+
         [Test]
         public void StartAfterShutdownFails()
         {

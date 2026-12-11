@@ -85,6 +85,8 @@ IBAutomater handles the detection of auto-restarts and notifies the client appli
 These are the two events that have to be handled by the client:
 1. `Restarted` - The IB Gateway was auto-restarted with no authentication required (soft restart),
 this happens every day at the configured auto-restart time.
+When the gateway leaves no saved session to resume, IBAutomater starts it from zero with a full login instead
+(which could require 2FA confirmation), and fires `Restarted` once that login succeeds.
 
 > For now IBAutomater does not set the auto-restart time 
 (the default time is 11:45 PM, in the system timezone), 
