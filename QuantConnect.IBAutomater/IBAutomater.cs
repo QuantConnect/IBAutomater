@@ -55,8 +55,8 @@ namespace QuantConnect.IBAutomater
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
         private bool _isRestartLoginRefused;
-        // the start resumes the session the gateway saved for its auto-restart, instead of logging in with the credentials
-        private bool _isResumingSavedSession;
+        // the gateway relaunched by an auto-restart logs in with the credentials, having no saved session to resume
+        private bool _isColdRestartLogin;
         private bool _isFirstStart = true;
         private volatile bool _isAuthenticating;
 
@@ -330,11 +330,12 @@ namespace QuantConnect.IBAutomater
                     }
                 }
 
-                _isResumingSavedSession = autoRestartArguments.Length > 0;
+                var isResumingSavedSession = autoRestartArguments.Length > 0;
+                _isColdRestartLogin = isRestart && !isResumingSavedSession;
 
                 UpdateIbGatewayIniFile();
                 // without the autorestart file the Java agent has to log in: a gateway started from zero opens the login window
-                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, _isResumingSavedSession);
+                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, isResumingSavedSession);
 
                 _timerLogReader.Change(Timeout.Infinite, Timeout.Infinite);
 
@@ -606,21 +607,27 @@ namespace QuantConnect.IBAutomater
                     {
                         _lastStartResult = new StartResult(ErrorCode.LoginFailed);
                     }
-                    // a restart logging in with the credentials, outside the reset window, reports their rejection like any start
-                    else if (_isRestartInProgress && (_isResumingSavedSession || IsWithinScheduledServerResetTimes()))
+                    else
                     {
-                        // IB refused the auto-restart's re-login of the saved session, or a login during the reset: handled like an expired auto-restart token,
-                        // the relaunched gateway is stopped and reported as exited, so the client can retry with a full login
-                        _isRestartInProgress = false;
-                        // the same gateway can refuse it again until it's stopped, which is not a failed login of the credentials either
-                        _isRestartLoginRefused = true;
+                        // read once: both branches below must see the same reset window
+                        var isWithinResetTimes = IsWithinScheduledServerResetTimes();
 
-                        const string message = "IB Automater auto-restart login failed.";
-                        OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
-                    }
-                    else if (!_isRestartLoginRefused && !IsWithinScheduledServerResetTimes())
-                    {
-                        _lastStartResult = new StartResult(ErrorCode.LoginFailed);
+                        // the cold login of the restart's replacement gateway, outside the reset window, reports a rejection like any start
+                        if (_isRestartInProgress && (!_isColdRestartLogin || isWithinResetTimes))
+                        {
+                            // IB refused the auto-restart's re-login of the saved session, or a login during the reset: handled like an expired auto-restart token,
+                            // the relaunched gateway is stopped and reported as exited, so the client can retry with a full login
+                            _isRestartInProgress = false;
+                            // the same gateway can refuse it again until it's stopped, which is not a failed login of the credentials either
+                            _isRestartLoginRefused = true;
+
+                            const string message = "IB Automater auto-restart login failed.";
+                            OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
+                        }
+                        else if (!_isRestartLoginRefused && !isWithinResetTimes)
+                        {
+                            _lastStartResult = new StartResult(ErrorCode.LoginFailed);
+                        }
                     }
 
                     _ibAutomaterInitializeEvent.Set();
@@ -708,6 +715,8 @@ namespace QuantConnect.IBAutomater
                     || text.Contains("The application will automatically restart in", StringComparison.InvariantCultureIgnoreCase))
                 {
                     _isRestartInProgress = true;
+                    // the outgoing gateway's own login, even a cold one, isn't the login of its replacement
+                    _isColdRestartLogin = false;
                 }
 
                 // weekly restart with full authentication

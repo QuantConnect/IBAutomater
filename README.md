@@ -185,7 +185,8 @@ and delay further connection attempts until the next Sunday at 4:00 PM ET
 
 The only 2FA method supported by IBAutomater is the IBKR mobile application with seamless authentication enabled.
 
-The 2FA request will only be sent to the phone when logging in for the first time at startup and once per week after the weekly auto-restart.
+The 2FA request will only be sent to the phone when logging in for the first time at startup and once per week after the weekly auto-restart,
+or after a daily auto-restart that leaves no saved session to resume, as IBAutomater then starts the gateway from zero with a full login.
 
 When this method is selected, IB Gateway shows a 2FA popup window (after the user/password credentials have been validated)
 and waits for the user to complete the authentication by entering the PIN on the phone.

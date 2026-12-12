@@ -329,15 +329,19 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.IsRunning(), Is.True);
         }
 
-        [TestCase(false, false, ErrorCode.LoginFailed)]
-        [TestCase(true, false, ErrorCode.None)]
-        [TestCase(false, true, ErrorCode.None)]
-        public void RestartReportsARejectedLoginOnlyWhenItLoggedInOutsideTheReset(bool autoRestartFileLeft, bool withinReset, ErrorCode expectedError)
+        [TestCase(false, false, false, ErrorCode.LoginFailed)]
+        [TestCase(true, false, false, ErrorCode.None)]
+        [TestCase(false, true, true, ErrorCode.None)]
+        // the reset window opens, or closes, while the rejection is handled
+        [TestCase(false, false, true, ErrorCode.LoginFailed)]
+        [TestCase(false, true, false, ErrorCode.None)]
+        public void RestartReportsARejectedLoginOnlyWhenItLoggedInOutsideTheReset(bool autoRestartFileLeft, bool withinReset, bool withinResetLater,
+            ErrorCode expectedError)
         {
             // the first gateway logs in, then restarts; IB refuses the relaunched one's login, of the credentials without the
             // autorestart file: a rejection outside the reset is a failed login, a refused saved session or reset can be retried
             _automater.Dispose();
-            _automater = new ResetWindowAutomater(Path.Combine(_directory, "ibgateway"), withinReset);
+            _automater = new ResetWindowAutomater(Path.Combine(_directory, "ibgateway"), withinReset, withinResetLater);
             var leaveAutoRestartFile = autoRestartFileLeft ? "mkdir -p \"$directory/session\"\ntouch \"$directory/session/autorestart\"\n" : string.Empty;
             WriteGateway("if [ -f \"$directory/restarted\" ]; then\n" + Log("Login failed: Unrecognized Username or Password") + "sleep 2\nexit\nfi\n"
                 + "touch \"$directory/restarted\"\n" + Log("Configuration settings updated.") + "sleep 2\n" + leaveAutoRestartFile
@@ -360,17 +364,53 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.IsRunning(), Is.False);
         }
 
+        [TestCase(1)]
+        [TestCase(2)]
+        public void RestartReportsARejectedLoginOfTheOutgoingGatewayAsRetryable(int gatewaysStarted)
+        {
+            // each gateway logs in and restarts; the last one (the first gateway, or the one its restart relaunched from zero)
+            // also reports a rejected login before it exits: that isn't its replacement's login, so the client can start again
+            _automater.Dispose();
+            _automater = new ResetWindowAutomater(Path.Combine(_directory, "ibgateway"), false, false);
+            WriteGateway("run=$(( $(cat \"$directory/runs\" 2>/dev/null || echo 0) + 1 ))\necho $run > \"$directory/runs\"\n"
+                + $"if [ $run -gt {gatewaysStarted} ]; then\nsleep 2\nexit\nfi\n"
+                + Log("Configuration settings updated.") + "sleep 2\n"
+                + $"if [ $run -lt {gatewaysStarted} ]; then\n" + Log("Restart in progress") + "sleep 2\nexit\nfi\n"
+                + Log("Restart in progress", "Login failed: Unrecognized Username or Password") + "sleep 2\n");
+            var restarted = new ManualResetEventSlim();
+            _automater.Restarted += (_, _) => restarted.Set();
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult = _automater.GetLastStartResult();
+                exited.Set();
+            };
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.None));
+            Assert.That(restarted.IsSet, Is.EqualTo(gatewaysStarted > 1));
+            Assert.That(File.ReadAllText(Path.Combine(_directory, "ibgateway", "runs")).Trim(), Is.EqualTo(gatewaysStarted.ToString()));
+            Assert.That(_automater.IsRunning(), Is.False);
+        }
+
+        // the first check of the reset window returns the first result, the later ones the second
         private class ResetWindowAutomater : IBAutomater
         {
             private readonly bool _withinReset;
+            private readonly bool _withinResetLater;
+            private int _checks;
 
-            public ResetWindowAutomater(string gatewayDirectory, bool withinReset)
+            public ResetWindowAutomater(string gatewayDirectory, bool withinReset, bool withinResetLater)
                 : base(gatewayDirectory, "1034", "user", "password", "paper", 4002, false)
             {
                 _withinReset = withinReset;
+                _withinResetLater = withinResetLater;
             }
 
-            public override bool IsWithinScheduledServerResetTimes() => _withinReset;
+            public override bool IsWithinScheduledServerResetTimes() => Interlocked.Increment(ref _checks) == 1 ? _withinReset : _withinResetLater;
         }
 
         [Test]
