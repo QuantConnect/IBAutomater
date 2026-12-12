@@ -1,4 +1,4 @@
-/*
+﻿/*
  * QUANTCONNECT.COM - Democratizing Finance, Empowering Individuals.
  * Lean Algorithmic Trading Engine v2.0. Copyright 2014 QuantConnect Corporation.
  *
@@ -362,6 +362,41 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(exitResult.ErrorCode, Is.EqualTo(expectedError));
             Assert.That(restarted.IsSet, Is.False);
             Assert.That(_automater.IsRunning(), Is.False);
+            // a refused saved session doesn't need the reset window, which a subscriber of its log line could wait on
+            Assert.That(((ResetWindowAutomater)_automater).Checks, Is.EqualTo(autoRestartFileLeft ? 0 : 1));
+        }
+
+        [TestCase(false, ErrorCode.LoginFailed)]
+        [TestCase(true, ErrorCode.None)]
+        public void RestartEndsTheLoginOfAGatewayClosedByAnAccountLockout(bool withinReset, ErrorCode expectedError)
+        {
+            // the first gateway logs in, then restarts without the autorestart file; the relaunched one closes itself
+            // after IB locks the account: its exit ends the restart, and no other gateway is started
+            _automater.Dispose();
+            _automater = new ResetWindowAutomater(Path.Combine(_directory, "ibgateway"), withinReset, withinReset);
+            WriteGateway("run=$(( $(cat \"$directory/runs\" 2>/dev/null || echo 0) + 1 ))\necho $run > \"$directory/runs\"\n"
+                + "if [ $run -gt 2 ]; then\nsleep 2\nexit\nfi\n"
+                + "if [ $run -eq 2 ]; then\n" + Log("Too many failed login attempts, closing IBGateway.") + "exit\nfi\n"
+                + Log("Configuration settings updated.") + "sleep 2\n" + Log("Restart in progress") + "sleep 2\n");
+            var restarted = new ManualResetEventSlim();
+            _automater.Restarted += (_, _) => restarted.Set();
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult ??= _automater.GetLastStartResult();
+                exited.Set();
+            };
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True, "the restart waited for the login of the closed gateway");
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(expectedError));
+            // a third gateway would start right after the restart ends
+            Thread.Sleep(TimeSpan.FromSeconds(3));
+            Assert.That(File.ReadAllText(Path.Combine(_directory, "ibgateway", "runs")).Trim(), Is.EqualTo("2"));
+            Assert.That(restarted.IsSet, Is.False);
+            Assert.That(_automater.IsRunning(), Is.False);
         }
 
         [TestCase(1)]
@@ -396,6 +431,49 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.IsRunning(), Is.False);
         }
 
+        [Test]
+        public void RestartReportsARejectedLoginOfTheOutgoingGatewayReadWhileItsReplacementStarts()
+        {
+            // the gateway logs in, restarts and reports a rejected login before it exits; that line is held by its subscriber
+            // until the replacement's start writes the Java agent's configuration, or for 5 seconds when the start waits for it
+            _automater.Dispose();
+            _automater = new ResetWindowAutomater(Path.Combine(_directory, "ibgateway"), false, false);
+            WriteGateway("run=$(( $(cat \"$directory/runs\" 2>/dev/null || echo 0) + 1 ))\necho $run > \"$directory/runs\"\n"
+                + Log("Configuration settings updated.") + "sleep 2\nif [ $run -gt 1 ]; then\nexit\nfi\n"
+                + Log("Restart in progress", "Login failed: Unrecognized Username or Password") + "sleep 1\n");
+            var agentConfiguration = Path.Combine(Path.GetDirectoryName(typeof(IBAutomater).Assembly.Location), "IBAutomater.json");
+            var held = 0;
+            _automater.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data.StartsWith("Login failed", StringComparison.InvariantCulture) && Interlocked.Exchange(ref held, 1) == 0)
+                {
+                    var written = File.GetLastWriteTimeUtc(agentConfiguration);
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (File.GetLastWriteTimeUtc(agentConfiguration) == written && DateTime.UtcNow < deadline)
+                    {
+                        Thread.Sleep(10);
+                    }
+                }
+            };
+            var restarted = new ManualResetEventSlim();
+            _automater.Restarted += (_, _) => restarted.Set();
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult ??= _automater.GetLastStartResult();
+                exited.Set();
+            };
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(held, Is.EqualTo(1));
+            Assert.That(exitResult.ErrorCode, Is.EqualTo(ErrorCode.None));
+            Assert.That(restarted.IsSet, Is.False);
+            Assert.That(_automater.IsRunning(), Is.False);
+        }
+
         // the first check of the reset window returns the first result, the later ones the second
         private class ResetWindowAutomater : IBAutomater
         {
@@ -409,6 +487,8 @@ namespace QuantConnect.IBAutomater.Tests
                 _withinReset = withinReset;
                 _withinResetLater = withinResetLater;
             }
+
+            public int Checks => _checks;
 
             public override bool IsWithinScheduledServerResetTimes() => Interlocked.Increment(ref _checks) == 1 ? _withinReset : _withinResetLater;
         }
