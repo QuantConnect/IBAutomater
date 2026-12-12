@@ -452,17 +452,20 @@ public class WindowEventListener implements AWTEventListener {
      *
      * @return Returns true if the window was detected and handled
      */
-    private boolean HandleLoginFailedWindow(Window window, int eventId) {
+    boolean HandleLoginFailedWindow(Window window, int eventId) {
         if (eventId != WindowEvent.WINDOW_OPENED) {
             return false;
         }
 
         String title = Common.getTitle(window);
+        // IB Gateway 10.50 can reject the credentials in a dialog of another title, with IB's own message
+        String windowText = Common.isDialog(window) ? GetWindowText(window).trim() : "";
 
         if (title != null && (title.equals("Login failed")
-                || title.equals("Unrecognized Username or Password"))) {
+                || title.equals("Unrecognized Username or Password"))
+                || windowText.contains("Invalid username or password")) {
             JTextPane textPane = Common.getTextPane(window);
-            String text = "";
+            String text = windowText;
             if (textPane != null) {
                 text = textPane.getText().replaceAll("\\<.*?>", " ").trim();
             }

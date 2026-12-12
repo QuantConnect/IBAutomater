@@ -85,6 +85,8 @@ IBAutomater handles the detection of auto-restarts and notifies the client appli
 These are the two events that have to be handled by the client:
 1. `Restarted` - The IB Gateway was auto-restarted with no authentication required (soft restart),
 this happens every day at the configured auto-restart time.
+When the gateway leaves no saved session to resume, IBAutomater starts it from zero with a full login instead
+(which could require 2FA confirmation), and fires `Restarted` once that login succeeds.
 
 > For now IBAutomater does not set the auto-restart time 
 (the default time is 11:45 PM, in the system timezone), 
@@ -183,7 +185,8 @@ and delay further connection attempts until the next Sunday at 4:00 PM ET
 
 The only 2FA method supported by IBAutomater is the IBKR mobile application with seamless authentication enabled.
 
-The 2FA request will only be sent to the phone when logging in for the first time at startup and once per week after the weekly auto-restart.
+The 2FA request will only be sent to the phone when logging in for the first time at startup and once per week after the weekly auto-restart,
+or after a daily auto-restart that leaves no saved session to resume, as IBAutomater then starts the gateway from zero with a full login.
 
 When this method is selected, IB Gateway shows a 2FA popup window (after the user/password credentials have been validated)
 and waits for the user to complete the authentication by entering the PIN on the phone.
