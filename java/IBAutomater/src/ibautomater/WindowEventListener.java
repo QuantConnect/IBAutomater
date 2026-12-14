@@ -122,6 +122,9 @@ public class WindowEventListener implements AWTEventListener {
             if (this.HandleServerDisconnectedWindow(window, eventId)) {
                 return;
             }
+            if (this.HandleSecurityTokensExpiredWindow(window, eventId)) {
+                return;
+            }
             if (this.HandleTooManyFailedLoginAttemptsWindow(window, eventId)) {
                 return;
             }
@@ -514,6 +517,44 @@ public class WindowEventListener implements AWTEventListener {
             }
 
             this.automater.logMessage("Server disconnection detected, closing IBGateway.");
+
+            CloseMainWindow();
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Detects and handles the window of IB's routine expiry of the security tokens, which requires a full login:
+     * a soft restart would reuse the expired session.
+     * - clicks the "OK" button
+     * - closes the main window
+     *
+     * @param window The window instance
+     * @param eventId The id of the window event
+     *
+     * @return Returns true if the window was detected and handled
+     */
+    boolean HandleSecurityTokensExpiredWindow(Window window, int eventId) {
+        if (eventId != WindowEvent.WINDOW_OPENED) {
+            return false;
+        }
+
+        // the text pane's HTML breaks the message into lines
+        String text = GetWindowText(window).replaceAll("\\s+", " ").trim();
+
+        if (text.contains("Connection to server failed: The security tokens associated with your")) {
+            this.automater.logMessage(text);
+
+            JButton button = Common.getButton(window, "OK");
+            if (button != null) {
+                this.automater.logMessage("Click button: [OK]");
+                button.doClick();
+            }
+
+            this.automater.logMessage("Security tokens expired, closing IBGateway.");
 
             CloseMainWindow();
 
