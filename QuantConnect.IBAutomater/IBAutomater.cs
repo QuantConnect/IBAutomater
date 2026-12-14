@@ -55,10 +55,6 @@ namespace QuantConnect.IBAutomater
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
         private bool _isRestartLoginRefused;
-        // the gateway relaunched by an auto-restart logs in with the credentials, having no saved session to resume
-        private bool _isColdRestartLogin;
-        // the gateway an auto-restart relaunched, until the restart's start ends: the restart reports its exit
-        private Process _relaunchedProcess;
         private bool _isFirstStart = true;
         private volatile bool _isAuthenticating;
 
@@ -332,11 +328,9 @@ namespace QuantConnect.IBAutomater
                     }
                 }
 
-                var isResumingSavedSession = autoRestartArguments.Length > 0;
-
                 UpdateIbGatewayIniFile();
                 // without the autorestart file the Java agent has to log in: a gateway started from zero opens the login window
-                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, isResumingSavedSession);
+                var javaAgent = UpdateIbGatewayConfiguration(ibGatewayVersionPath, true, autoRestartArguments.Length > 0);
 
                 _timerLogReader.Change(Timeout.Infinite, Timeout.Infinite);
 
@@ -344,8 +338,6 @@ namespace QuantConnect.IBAutomater
 
                 lock (_logLocker)
                 {
-                    // set once the outgoing gateway's log is read: its lines aren't the replacement's login
-                    _isColdRestartLogin = isRestart && !isResumingSavedSession;
                     _loginMessagesEvent.Reset();
                     _loginMessages = null;
 
@@ -361,12 +353,6 @@ namespace QuantConnect.IBAutomater
                             OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(
                                 $"Could not delete the IBAutomater log file: {exception.Message}"));
                         }
-                    }
-
-                    if (!File.Exists(_ibGatewayLogFileName))
-                    {
-                        // the new log is read from its first line, even if it gets as long as the old one before its first read
-                        _logLinesRead = 0;
                     }
                 }
 
@@ -403,12 +389,6 @@ namespace QuantConnect.IBAutomater
                 process.OutputDataReceived += SendTraceLog;
                 process.ErrorDataReceived += SendErrorLog;
                 process.Exited += OnProcessExited;
-
-                if (isRestart)
-                {
-                    // set before it can exit
-                    _relaunchedProcess = process;
-                }
 
                 try
                 {
@@ -622,15 +602,9 @@ namespace QuantConnect.IBAutomater
                     {
                         _lastStartResult = new StartResult(ErrorCode.LoginFailed);
                     }
-                    // outside the reset window a rejected login fails, but for a restart's saved session, refused below;
-                    // the reset window is read only for this outcome, once
-                    else if (!_isRestartLoginRefused && (!_isRestartInProgress || _isColdRestartLogin) && !IsWithinScheduledServerResetTimes())
-                    {
-                        _lastStartResult = new StartResult(ErrorCode.LoginFailed);
-                    }
                     else if (_isRestartInProgress)
                     {
-                        // IB refused the auto-restart's re-login of the saved session, or a login during the reset: handled like an expired auto-restart token,
+                        // IB refused the auto-restart's re-login of the saved session: handled like an expired auto-restart token,
                         // the relaunched gateway is stopped and reported as exited, so the client can retry with a full login
                         _isRestartInProgress = false;
                         // the same gateway can refuse it again until it's stopped, which is not a failed login of the credentials either
@@ -638,6 +612,10 @@ namespace QuantConnect.IBAutomater
 
                         const string message = "IB Automater auto-restart login failed.";
                         OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
+                    }
+                    else if (!_isRestartLoginRefused && !IsWithinScheduledServerResetTimes())
+                    {
+                        _lastStartResult = new StartResult(ErrorCode.LoginFailed);
                     }
 
                     _ibAutomaterInitializeEvent.Set();
@@ -725,8 +703,6 @@ namespace QuantConnect.IBAutomater
                     || text.Contains("The application will automatically restart in", StringComparison.InvariantCultureIgnoreCase))
                 {
                     _isRestartInProgress = true;
-                    // the outgoing gateway's own login, even a cold one, isn't the login of its replacement
-                    _isColdRestartLogin = false;
                 }
 
                 // weekly restart with full authentication
@@ -748,17 +724,6 @@ namespace QuantConnect.IBAutomater
 
         private void OnProcessExited(object sender, EventArgs e)
         {
-            if (sender is Process process && Interlocked.CompareExchange(ref _relaunchedProcess, null, process) == process)
-            {
-                // the gateway an auto-restart relaunched closed itself before its start ended, such as after an account lockout:
-                // the start ends without a login, and the restart reports the exit, without relaunching it
-                _isRestartInProgress = false;
-                RenameIbGatewayProgram(true);
-                _ibAutomaterInitializeEvent.Set();
-                OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IBGateway process exited before its auto-restart ended"));
-                return;
-            }
-
             OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IBGateway process exited"));
 
             if (_isRestartInProgress)
@@ -768,8 +733,6 @@ namespace QuantConnect.IBAutomater
                 // We need to start the IBGateway again manually, we don't let it auto-restart
                 // so that we can make sure the automater java agent is attached to the new process.
                 var startResult = Start(false, true);
-                // null if the relaunched gateway exited while the start waited for it
-                var isRelaunchedRunning = Interlocked.Exchange(ref _relaunchedProcess, null) != null;
 
                 if (startResult.HasError)
                 {
@@ -793,7 +756,7 @@ namespace QuantConnect.IBAutomater
                     return;
                 }
 
-                if (_isRestartInProgress && isRelaunchedRunning)
+                if (_isRestartInProgress)
                 {
                     _isRestartInProgress = false;
 
