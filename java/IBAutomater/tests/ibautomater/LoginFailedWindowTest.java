@@ -72,8 +72,8 @@ public class LoginFailedWindowTest {
         return textPane;
     }
 
-    private static boolean loggedLoginFailure(String start) throws Exception {
-        return Files.readAllLines(Paths.get("IBAutomater.log")).stream().anyMatch(line -> line.startsWith("Login failed: " + start));
+    private static boolean loggedLoginFailure(String line) throws Exception {
+        return Files.readAllLines(Paths.get("IBAutomater.log")).stream().anyMatch(logged -> logged.startsWith(line));
     }
 
     @Test
@@ -84,7 +84,7 @@ public class LoginFailedWindowTest {
         createListener().eventDispatched(new WindowEvent(dialog, WindowEvent.WINDOW_OPENED));
 
         assertEquals(1, dialog.okClicks.get());
-        assertTrue(loggedLoginFailure("Invalid username or password."));
+        assertTrue(loggedLoginFailure("Login failed, invalid credentials: Invalid username or password."));
     }
 
     @Test
@@ -94,7 +94,17 @@ public class LoginFailedWindowTest {
         assertTrue(createListener().HandleLoginFailedWindow(dialog, WindowEvent.WINDOW_OPENED));
 
         assertEquals(1, dialog.okClicks.get());
-        assertTrue(loggedLoginFailure("Support Code: 1201 Invalid username or password."));
+        assertTrue(loggedLoginFailure("Login failed, invalid credentials: Support Code: 1201 Invalid username or password."));
+    }
+
+    @Test
+    public void ReportsTheLoginFailedDialogAsBefore() throws Exception {
+        MessageDialog dialog = new MessageDialog("Login failed", createTextPane("Support Code: 1202<br>" + INVALID_CREDENTIALS));
+
+        assertTrue(createListener().HandleLoginFailedWindow(dialog, WindowEvent.WINDOW_OPENED));
+
+        assertEquals(1, dialog.okClicks.get());
+        assertTrue(loggedLoginFailure("Login failed: Support Code: 1202 Invalid username or password."));
     }
 
     @Test

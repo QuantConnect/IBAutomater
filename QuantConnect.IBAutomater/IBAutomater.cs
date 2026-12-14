@@ -613,7 +613,9 @@ namespace QuantConnect.IBAutomater
                         const string message = "IB Automater auto-restart login failed.";
                         OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
                     }
-                    else if (!_isRestartLoginRefused && !IsWithinScheduledServerResetTimes())
+                    // IB's reset can fail a login, but not reject the credentials
+                    else if (!_isRestartLoginRefused && (text.Contains("Login failed, invalid credentials", StringComparison.InvariantCultureIgnoreCase)
+                        || !IsWithinScheduledServerResetTimes()))
                     {
                         _lastStartResult = new StartResult(ErrorCode.LoginFailed);
                     }

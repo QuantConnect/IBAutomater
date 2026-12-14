@@ -329,6 +329,28 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.IsRunning(), Is.True);
         }
 
+        private class ResetWindowIBAutomater : IBAutomater
+        {
+            public ResetWindowIBAutomater(string ibDirectory)
+                : base(ibDirectory, "1034", "user", "password", "paper", 4002, false)
+            {
+            }
+
+            public override bool IsWithinScheduledServerResetTimes() => true;
+        }
+
+        [TestCase("Login failed, invalid credentials: Invalid username or password.", ErrorCode.LoginFailed)]
+        // the reset can fail the login of valid credentials
+        [TestCase("Login failed: Connection to server failed", ErrorCode.None)]
+        public void StartInTheResetWindowFailsOnlyWhenTheCredentialsAreRejected(string loginFailure, ErrorCode expectedErrorCode)
+        {
+            _automater.Dispose();
+            _automater = new ResetWindowIBAutomater(Path.Combine(_directory, "ibgateway"));
+            WriteGateway(Log(loginFailure) + WaitForShutdown);
+
+            Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(expectedErrorCode));
+        }
+
         [Test]
         public void StartAfterShutdownFails()
         {
