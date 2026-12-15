@@ -708,7 +708,8 @@ namespace QuantConnect.IBAutomater
                 }
 
                 // weekly restart with full authentication
-                else if (text.Contains("Auto-restart token expired", StringComparison.InvariantCultureIgnoreCase))
+                else if (text.Contains("Auto-restart token expired", StringComparison.InvariantCultureIgnoreCase)
+                    || text.Contains("Security tokens expired", StringComparison.InvariantCultureIgnoreCase))
                 {
                     _isRestartInProgress = false;
                     _ibAutomaterInitializeEvent.Set();

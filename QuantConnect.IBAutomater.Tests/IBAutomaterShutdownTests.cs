@@ -351,6 +351,77 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.Start(false).ErrorCode, Is.EqualTo(expectedErrorCode));
         }
 
+        private const string SecurityTokensExpiredDialog = "Connection to server failed: The security tokens associated with your login"
+            + " credentials have expired (routinely) in accordance with our security protocols. Please manually enter your username"
+            + " and password to access IB Gateway.";
+        private const string SecurityTokensExpiredWindowOpened = "Window event: [WINDOW_OPENED] - Window title: [IBKR Gateway] - Window name: [dialog1]";
+
+        // the start runs the IBAutomater.sh of the working directory: this one stands for the gateway of each start in turn, running the
+        // given lines of script, after recording the restart setting the start gave its Java agent
+        private void WriteGateways(params string[] scripts)
+        {
+            var cases = string.Join(string.Empty, scripts.Select((script, i) => $"{i}) {script};;\n"));
+            WriteGateway("count=$(cat \"$directory/count\" 2>/dev/null || echo 0)\necho $((count + 1)) > \"$directory/count\"\n"
+                + "tail -n 1 \"${2#*=}\" > \"$directory/restart-setting-$count\"\n" + $"case $count in\n{cases}esac\n");
+        }
+
+        [Test]
+        public void RestartReportsTheExitOfARelaunchedGatewayWhoseSecurityTokensExpired()
+        {
+            // the gateway logs in, then restarts; IB expired the session's security tokens, so the relaunched one closes at the dialog
+            WriteGateways(
+                Log("Configuration settings updated.") + "sleep 2\nmkdir -p \"$directory/session\"\ntouch \"$directory/session/autorestart\"\n"
+                    + Log("Restart in progress") + "sleep 2\n",
+                Log(SecurityTokensExpiredWindowOpened, SecurityTokensExpiredDialog, "Security tokens expired, closing IBGateway.") + "sleep 2\n",
+                Log("Configuration settings updated.") + WaitForShutdown);
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                // as the brokerage reads it: no error, so it starts the gateway again with a full login
+                exitResult ??= _automater.GetLastStartResult();
+                exited.Set();
+            };
+            var restarted = false;
+            _automater.Restarted += (_, _) => restarted = true;
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True, "the restart waited for its timeout after the gateway closed");
+            Assert.That(exitResult.HasError, Is.False);
+            Assert.That(restarted, Is.False);
+            Assert.That(_automater.IsRunning(), Is.False);
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+            Assert.That(File.ReadAllText(Path.Combine(_directory, "ibgateway", "restart-setting-1")).Trim(), Is.EqualTo("True"));
+            Assert.That(File.ReadAllText(Path.Combine(_directory, "ibgateway", "restart-setting-2")).Trim(), Is.EqualTo("False"));
+        }
+
+        [Test]
+        public void ExitOfAGatewayWhoseSecurityTokensExpiredReportsNoError()
+        {
+            // IB expires the session's security tokens while the gateway is logged in: it closes at the dialog
+            WriteGateways(
+                Log("Configuration settings updated.") + "sleep 2\n"
+                    + Log(SecurityTokensExpiredWindowOpened, SecurityTokensExpiredDialog, "Security tokens expired, closing IBGateway.")
+                    + "sleep 2\n",
+                Log("Configuration settings updated.") + WaitForShutdown);
+            StartResult exitResult = null;
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) =>
+            {
+                exitResult = _automater.GetLastStartResult();
+                exited.Set();
+            };
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(exitResult.HasError, Is.False);
+            Assert.That(_automater.Start(false).HasError, Is.False);
+            Assert.That(File.ReadAllText(Path.Combine(_directory, "ibgateway", "restart-setting-1")).Trim(), Is.EqualTo("False"));
+        }
+
         [Test]
         public void StartAfterShutdownFails()
         {
