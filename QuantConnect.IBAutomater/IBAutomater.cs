@@ -51,6 +51,7 @@ namespace QuantConnect.IBAutomater
         // the text of the gateway's login messages window, logged by the Java agent
         private readonly ManualResetEvent _loginMessagesEvent = new ManualResetEvent(false);
         private volatile string _loginMessages;
+        private volatile bool _loginMessagesOpened;
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
@@ -340,6 +341,7 @@ namespace QuantConnect.IBAutomater
                 {
                     _loginMessagesEvent.Reset();
                     _loginMessages = null;
+                    _loginMessagesOpened = false;
 
                     if (File.Exists(_ibGatewayLogFileName))
                     {
@@ -421,6 +423,16 @@ namespace QuantConnect.IBAutomater
                     // wait for completion of IBGateway login and configuration
                     string message;
                     var signaled = WaitHandle.WaitAny(new WaitHandle[] { _ibAutomaterInitializeEvent, _shutdownEvent }, _initializationTimeout);
+                    if (signaled == 0 && _loginMessagesOpened && !_lastStartResult.HasError)
+                    {
+                        // the window can open as the configuration completes: the Java agent fails the login or closes it once it reads its page
+                        WaitForLoginMessages(process);
+                        if (_shutdownEvent.WaitOne(0))
+                        {
+                            signaled = 1;
+                        }
+                    }
+
                     if (signaled == 1)
                     {
                         // the gateway keeps running until the shutdown's stop, which waits for this lock
@@ -484,17 +496,7 @@ namespace QuantConnect.IBAutomater
         /// </summary>
         private StartResult AddLoginMessages(StartResult result, Process process)
         {
-            // the Java agent logs the text about 25 seconds after the window opens
-            var deadline = DateTime.UtcNow.AddSeconds(30);
-            var waitHandles = new WaitHandle[] { _loginMessagesEvent, _shutdownEvent };
-            while (DateTime.UtcNow < deadline && WaitHandle.WaitAny(waitHandles, TimeSpan.FromSeconds(1)) == WaitHandle.WaitTimeout)
-            {
-                if (process.HasExited && deadline > DateTime.UtcNow.AddSeconds(2))
-                {
-                    // the log reader, every second, reads the lines the gateway wrote before it exited
-                    deadline = DateTime.UtcNow.AddSeconds(2);
-                }
-            }
+            WaitForLoginMessages(process);
 
             var loginMessages = _loginMessages;
             if (!string.IsNullOrEmpty(loginMessages))
@@ -506,6 +508,24 @@ namespace QuantConnect.IBAutomater
             // set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock, such as in IsRunning()
             _lastStartResult = result;
             return result;
+        }
+
+        /// <summary>
+        /// Waits for the text of the gateway's login messages window, until a shutdown or the gateway's exit
+        /// </summary>
+        private void WaitForLoginMessages(Process process)
+        {
+            // the Java agent logs the text about 25 seconds after the window opens
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            var waitHandles = new WaitHandle[] { _loginMessagesEvent, _shutdownEvent };
+            while (DateTime.UtcNow < deadline && WaitHandle.WaitAny(waitHandles, TimeSpan.FromSeconds(1)) == WaitHandle.WaitTimeout)
+            {
+                if (process.HasExited && deadline > DateTime.UtcNow.AddSeconds(2))
+                {
+                    // the log reader, every second, reads the lines the gateway wrote before it exited
+                    deadline = DateTime.UtcNow.AddSeconds(2);
+                }
+            }
         }
 
         /// <summary>
@@ -716,6 +736,11 @@ namespace QuantConnect.IBAutomater
                 {
                     _isRestartInProgress = false;
                     _ibAutomaterInitializeEvent.Set();
+                }
+
+                if (text.Contains("[WINDOW_OPENED] - Window title: [Login Messages]", StringComparison.InvariantCultureIgnoreCase))
+                {
+                    _loginMessagesOpened = true;
                 }
 
                 // authentication/connection in progress

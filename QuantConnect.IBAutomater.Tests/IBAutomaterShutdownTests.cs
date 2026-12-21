@@ -283,17 +283,40 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(shutdown.Wait(TimeSpan.FromSeconds(30)), Is.True);
         }
 
-        [Test]
-        public void StartSucceedsWhenTheLoginGoesOnAfterTheLoginMessages()
-        {
-            // the Java agent closes a login messages window with no required task, logging its text, and the login goes on
-            WriteGateway(Log("Login messages: Welcome, User Thank You Resume Login") + "sleep 2\n" + Log("Configuration settings updated.")
-                + WaitForShutdown);
+        private const string LoginMessagesOpened = "Window event: [WINDOW_OPENED] - Window title: [Login Messages] - Window name: [Login Messages]";
 
+        // the window opens around the configuration, which completes with it open or only once it's closed
+        [TestCase(true)]
+        [TestCase(false)]
+        public void StartSucceedsWhenTheLoginGoesOnAfterTheLoginMessages(bool configurationCompletesWithTheWindowOpen)
+        {
+            // the Java agent logs the text of a page with no required task about 25 seconds after the window opens, then closes it
+            const string configured = "Configuration settings updated.";
+            const string loginMessages = "Login messages: Welcome, User Thank You Resume Login";
+            WriteGateway(Log(LoginMessagesOpened) + (configurationCompletesWithTheWindowOpen
+                ? Log(configured) + "sleep 4\n" + Log(loginMessages)
+                : "sleep 4\n" + Log(loginMessages, configured)) + WaitForShutdown);
+
+            var stopwatch = Stopwatch.StartNew();
             var result = _automater.Start(false);
 
             Assert.That(result.HasError, Is.False);
             Assert.That(_automater.GetLastStartResult().HasError, Is.False);
+            // the start waits for the Java agent to decide on the window
+            Assert.That(stopwatch.Elapsed, Is.GreaterThan(TimeSpan.FromSeconds(4)));
+        }
+
+        [Test]
+        public void StartReportsTheRequiredAccountTaskOfAWindowOpenedAsTheConfigurationCompletes()
+        {
+            // the login is already configured when the Java agent reads the page and fails it
+            WriteGateway(Log(LoginMessagesOpened, "Configuration settings updated.") + "sleep 4\n"
+                + Log(AccountTaskFailure, "Login messages: Required to continue") + WaitForShutdown);
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
         }
 
         [TestCase("Login messages: Welcome, User Thank You Resume Login", ErrorCode.LoginFailedAccountTasksRequired,

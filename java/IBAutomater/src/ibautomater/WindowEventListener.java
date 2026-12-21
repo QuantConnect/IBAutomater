@@ -264,8 +264,10 @@ public class WindowEventListener implements AWTEventListener {
             if (error != null) {
                 this.automater.logError(error);
             }
-            // IB's label of the tasks that block the login: any other page is closed, and the login tells if it can go on
-            boolean accountTaskRequired = text.toLowerCase().contains("required to continue");
+            // IB's labels of what blocks the login, a required task or an identity verification:
+            // any other page is closed, and the login tells if it can go on
+            String lowerCaseText = text.toLowerCase();
+            boolean accountTaskRequired = lowerCaseText.contains("required to continue") || lowerCaseText.contains("verification needed");
             if (accountTaskRequired) {
                 this.automater.logMessage("Login failed: a user account-task is required. Please download"
                         + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
