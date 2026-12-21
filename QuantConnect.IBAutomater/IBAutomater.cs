@@ -48,7 +48,7 @@ namespace QuantConnect.IBAutomater
         private Process _process;
         private StartResult _lastStartResult = StartResult.Success;
         private readonly AutoResetEvent _ibAutomaterInitializeEvent = new AutoResetEvent(false);
-        // the text of the gateway's login messages window, logged by the Java agent after the account-task failure
+        // the text of the gateway's login messages window, logged by the Java agent
         private readonly ManualResetEvent _loginMessagesEvent = new ManualResetEvent(false);
         private volatile string _loginMessages;
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
@@ -449,7 +449,10 @@ namespace QuantConnect.IBAutomater
                             additionalMessage = "The logon process could not be completed because the IB server is busy or being reset for the weekend, please try again later.";
                         }
 
-                        _lastStartResult = new StartResult(ErrorCode.InitializationTimeout, additionalMessage);
+                        // the Java agent closed the login messages window and the login didn't go on: its page asked for something
+                        _lastStartResult = _loginMessagesEvent.WaitOne(0)
+                            ? new StartResult(ErrorCode.LoginFailedAccountTasksRequired)
+                            : new StartResult(ErrorCode.InitializationTimeout, additionalMessage);
                         message = "IB Automater initialization timeout. " + additionalMessage;
                     }
 

@@ -201,7 +201,8 @@ public class WindowEventListener implements AWTEventListener {
 
     /**
      * Detects and handles the login messages window.
-     * - fails the login, then logs the text of the window's web page
+     * - logs the text of the window's web page
+     * - fails the login if the page asks for a required account task, closes the window otherwise
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -219,10 +220,7 @@ public class WindowEventListener implements AWTEventListener {
             return false;
         }
 
-        this.automater.logMessage("Login failed: a user account-task is required. Please download"
-                + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
-
-        // the window holds a web page, loaded after it opens, which tells the task IB asks for
+        // the window holds a web page, loaded after it opens, which tells the task IB asks for, if any
         new Thread(() -> {
             long deadline = System.currentTimeMillis() + this.loginMessagesTimeoutMillis;
             String text = "";
@@ -266,7 +264,17 @@ public class WindowEventListener implements AWTEventListener {
             if (error != null) {
                 this.automater.logError(error);
             }
+            // IB's label of the tasks that block the login: any other page is closed, and the login tells if it can go on
+            boolean accountTaskRequired = text.toLowerCase().contains("required to continue");
+            if (accountTaskRequired) {
+                this.automater.logMessage("Login failed: a user account-task is required. Please download"
+                        + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
+            }
             this.automater.logMessage("Login messages: " + text);
+            if (!accountTaskRequired) {
+                this.automater.logMessage("No required account task found, closing the login messages window");
+                Toolkit.getDefaultToolkit().getSystemEventQueue().postEvent(new WindowEvent(window, WindowEvent.WINDOW_CLOSING));
+            }
         }).start();
         return true;
     }

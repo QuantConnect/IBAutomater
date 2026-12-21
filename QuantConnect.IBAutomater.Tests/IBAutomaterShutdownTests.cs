@@ -18,6 +18,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
@@ -280,6 +281,39 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(start.Wait(TimeSpan.FromSeconds(5)), Is.True, "Start() waited for the text after the shutdown");
             Assert.That(start.Result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(shutdown.Wait(TimeSpan.FromSeconds(30)), Is.True);
+        }
+
+        [Test]
+        public void StartSucceedsWhenTheLoginGoesOnAfterTheLoginMessages()
+        {
+            // the Java agent closes a login messages window with no required task, logging its text, and the login goes on
+            WriteGateway(Log("Login messages: Welcome, User Thank You Resume Login") + "sleep 2\n" + Log("Configuration settings updated.")
+                + WaitForShutdown);
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.HasError, Is.False);
+            Assert.That(_automater.GetLastStartResult().HasError, Is.False);
+        }
+
+        [TestCase("Login messages: Welcome, User Thank You Resume Login", ErrorCode.LoginFailedAccountTasksRequired,
+            " - Login messages: Welcome, User Thank You Resume Login")]
+        [TestCase("Login messages: ", ErrorCode.LoginFailedAccountTasksRequired, "")]
+        [TestCase("Window event: Authenticating", ErrorCode.InitializationTimeout, null)]
+        public void StartReportsTheLoginMessagesWhenTheLoginDoesNotGoOnAfterThem(string line, ErrorCode expectedErrorCode, string expectedErrorMessageEnd)
+        {
+            typeof(IBAutomater).GetField("_initializationTimeout", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(_automater, TimeSpan.FromSeconds(5));
+            WriteGateway(Log(line) + WaitForShutdown);
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(expectedErrorCode));
+            if (expectedErrorMessageEnd != null)
+            {
+                Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + expectedErrorMessageEnd));
+            }
+            Assert.That(_automater.GetLastStartResult().ErrorMessage, Is.EqualTo(result.ErrorMessage));
         }
 
         [Test]
