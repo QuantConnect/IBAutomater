@@ -322,13 +322,16 @@ namespace QuantConnect.IBAutomater.Tests
         }
 
         // the configuration completes with the window open, or waits for it to be closed
-        [TestCase(true)]
-        [TestCase(false)]
-        public void StartReportsAnAccountTaskWhenTheGatewayExitsBeforeTheLoginMessagesAreRead(bool configurationCompleted)
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        // the gateway exits before the window's line is read from the log
+        [TestCase(false, true)]
+        public void StartReportsAnAccountTaskWhenTheGatewayExitsBeforeTheLoginMessagesAreRead(bool configurationCompleted, bool exitsFirst)
         {
             typeof(IBAutomater).GetField("_initializationTimeout", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(_automater, TimeSpan.FromSeconds(20));
-            WriteGateway(Log(LoginMessagesOpened) + (configurationCompleted ? Log("Configuration settings updated.") : string.Empty) + "sleep 2\n");
+            WriteGateway(Log(LoginMessagesOpened) + (configurationCompleted ? Log("Configuration settings updated.") : string.Empty)
+                + (exitsFirst ? string.Empty : "sleep 2\n"));
             var output = new ConcurrentQueue<string>();
             _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
 
