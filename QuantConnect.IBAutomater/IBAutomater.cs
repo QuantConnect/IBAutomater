@@ -289,6 +289,8 @@ namespace QuantConnect.IBAutomater
 
                 _process = null;
                 _ibAutomaterInitializeEvent.Reset();
+                // the previous gateway's exit must not end this start's wait
+                _loginMessagesOpened = false;
                 _isRestartLoginRefused = false;
 
                 if (IsLinux)
@@ -343,7 +345,6 @@ namespace QuantConnect.IBAutomater
                     _loginMessagesEvent.Reset();
                     _loginMessages = null;
                     _twoFactorRequestClosedByGateway = false;
-                    _loginMessagesOpened = false;
 
                     if (File.Exists(_ibGatewayLogFileName))
                     {
@@ -599,6 +600,12 @@ namespace QuantConnect.IBAutomater
                                     {
                                         _loginMessagesOpened = true;
                                     }
+                                }
+
+                                if (_loginMessagesOpened && _process?.HasExited == true)
+                                {
+                                    // the gateway exited before its login messages window was known: its exit didn't end the start's wait
+                                    _ibAutomaterInitializeEvent.Set();
                                 }
 
                                 foreach (var newLine in newLines)
