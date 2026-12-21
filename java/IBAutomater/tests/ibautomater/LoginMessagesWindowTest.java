@@ -372,6 +372,13 @@ public class LoginMessagesWindowTest {
         assertEquals("Login messages: ", openLoginMessagesDialog(new BrowserView(new Browser(null)), false));
     }
 
+    @Test
+    public void FailsTheLoginOfAPageAskingForAVerification() throws Exception {
+        String pageText = "Verification Needed Please perform the following steps to validate your identity Verify your email"
+            + " Enter Verification Token you received in your email address Submit";
+        assertEquals("Login messages: " + pageText, openLoginMessagesDialog(browserView(new Page(pageText, 0))));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
         // the Client Portal login page, shown to paper accounts
