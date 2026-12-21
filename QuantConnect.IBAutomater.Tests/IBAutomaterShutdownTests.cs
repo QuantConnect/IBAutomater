@@ -321,15 +321,25 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
         }
 
-        [Test]
-        public void StartReportsAnAccountTaskWhenTheGatewayExitsBeforeTheLoginMessagesAreRead()
+        // the configuration completes with the window open, or waits for it to be closed
+        [TestCase(true)]
+        [TestCase(false)]
+        public void StartReportsAnAccountTaskWhenTheGatewayExitsBeforeTheLoginMessagesAreRead(bool configurationCompleted)
         {
-            WriteGateway(Log(LoginMessagesOpened, "Configuration settings updated.") + "sleep 2\n");
+            typeof(IBAutomater).GetField("_initializationTimeout", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(_automater, TimeSpan.FromSeconds(20));
+            WriteGateway(Log(LoginMessagesOpened) + (configurationCompleted ? Log("Configuration settings updated.") : string.Empty) + "sleep 2\n");
+            var output = new ConcurrentQueue<string>();
+            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
 
+            var stopwatch = Stopwatch.StartNew();
             var result = _automater.Start(false);
 
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
+            // the start doesn't wait for its initialization timeout, whose line the client takes as a 2FA request left unconfirmed
+            Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
+            Assert.That(output, Has.None.Contains("IB Automater initialization timeout"));
         }
 
         [Test]
@@ -351,15 +361,16 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(_automater.GetLastStartResult().ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
         }
 
-        [TestCase("Login messages: Welcome, User Thank You Resume Login", ErrorCode.LoginFailedAccountTasksRequired,
+        [TestCase(LoginMessagesOpened, "Login messages: Welcome, User Thank You Resume Login", ErrorCode.LoginFailedAccountTasksRequired,
             " - Login messages: Welcome, User Thank You Resume Login")]
-        [TestCase("Login messages: ", ErrorCode.LoginFailedAccountTasksRequired, "")]
-        [TestCase("Window event: Authenticating", ErrorCode.InitializationTimeout, null)]
-        public void StartReportsTheLoginMessagesWhenTheLoginDoesNotGoOnAfterThem(string line, ErrorCode expectedErrorCode, string expectedErrorMessageEnd)
+        [TestCase(LoginMessagesOpened, "Login messages: ", ErrorCode.LoginFailedAccountTasksRequired, "")]
+        [TestCase("Window event: Authenticating", "Window event: Authenticating", ErrorCode.InitializationTimeout, null)]
+        public void StartReportsTheLoginMessagesWhenTheLoginDoesNotGoOnAfterThem(string firstLine, string secondLine, ErrorCode expectedErrorCode,
+            string expectedErrorMessageEnd)
         {
             typeof(IBAutomater).GetField("_initializationTimeout", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(_automater, TimeSpan.FromSeconds(5));
-            WriteGateway(Log(line) + WaitForShutdown);
+            WriteGateway(Log(firstLine, secondLine) + WaitForShutdown);
             var output = new ConcurrentQueue<string>();
             _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
 
