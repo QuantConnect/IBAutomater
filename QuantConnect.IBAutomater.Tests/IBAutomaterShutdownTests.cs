@@ -178,6 +178,22 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(isRunningReturned.Wait(TimeSpan.FromSeconds(30)), Is.True, "IsRunning() and the start waited for each other");
         }
 
+        [TestCase("2FA maximum attempts reached", "")]
+        [TestCase("2FA request closed by the gateway, back at the login window|2FA maximum attempts reached",
+            " - IB Gateway closed a request before it was confirmed.")]
+        [TestCase("2FA request closed by the gateway, no window event since|2FA login stalled",
+            " - IB Gateway closed a request before it was confirmed.")]
+        public void StartReportsTheTwoFactorRequestsTheGatewayClosed(string lines, string expectedErrorMessageEnd)
+        {
+            WriteGateway(Log(lines.Split('|')) + WaitForShutdown);
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.TwoFactorConfirmationTimeout));
+            Assert.That(result.ErrorMessage, Is.EqualTo("The two factor authentication request timed out. "
+                + "The request must be confirmed within 3 minutes." + expectedErrorMessageEnd));
+        }
+
         [Test]
         public void StartReportsTheAccountTaskFailureReadWhileItPublishesAnotherError()
         {

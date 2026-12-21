@@ -28,7 +28,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
+import javax.swing.JTextArea;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -38,6 +40,7 @@ public class TwoFactorAuthenticationWindowTest {
 
     private static final String MAXIMUM_ATTEMPTS_REACHED = "2FA maximum attempts reached";
     private static final String CONFIRMATION_SUCCESS = "2FA confirmation success";
+    private static final String LOGIN_STALLED = "2FA login stalled";
 
     private static class ReloginDialog extends JDialog {
         final AtomicInteger reloginClicks = new AtomicInteger();
@@ -67,8 +70,48 @@ public class TwoFactorAuthenticationWindowTest {
         return dialog;
     }
 
+    private static JDialog createTwoFactorDeviceSelectionDialog() {
+        JDialog dialog = new JDialog();
+        dialog.setTitle("Second Factor Authentication");
+        JPanel panel = new JPanel();
+        panel.add(new JTextArea("Select second factor device"));
+        panel.add(new JList<>(new String[] { "IB Key", "Mobile Authenticator app" }));
+        panel.add(new JButton("OK"));
+        dialog.setContentPane(panel);
+        return dialog;
+    }
+
     private static WindowEventListener createListener() {
-        return new WindowEventListener(new IBAutomater("user", "password", "paper", 4002, false, false));
+        WindowEventListener listener = new WindowEventListener(new IBAutomater("user", "password", "paper", 4002, false, false));
+        listener.twoFactorRetryDelayMillis = 10;
+        return listener;
+    }
+
+    private static LoginWindowTest.LoginFrame logIn(WindowEventListener listener) {
+        LoginWindowTest.LoginFrame loginFrame = new LoginWindowTest.LoginFrame("Paper Log In", true);
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_OPENED);
+        assertEquals(1, loginFrame.loginClicks.get());
+        return loginFrame;
+    }
+
+    /**
+     * The gateway opens the 2FA window and closes it itself, unconfirmed, then shows its login window again
+     */
+    private static void failTwoFactorConfirmationBackToLogin(WindowEventListener listener, Window loginFrame) {
+        JDialog twoFactorDialog = createTwoFactorDialog();
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+    }
+
+    private static void assertLoginClicks(int expected, LoginWindowTest.LoginFrame loginFrame) throws Exception {
+        long deadline = System.currentTimeMillis() + 5000;
+        while (loginFrame.loginClicks.get() < expected && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        // long enough for a login that shouldn't happen to show up
+        Thread.sleep(300);
+        assertEquals(expected, loginFrame.loginClicks.get());
     }
 
     private static void dispatch(WindowEventListener listener, Window window, int eventId) {
@@ -230,5 +273,117 @@ public class TwoFactorAuthenticationWindowTest {
 
         assertEquals(1, reloginDialog.cancelClicks.get());
         assertEquals(1, readLog().stream().filter(MAXIMUM_ATTEMPTS_REACHED::equals).count());
+    }
+
+    @Test
+    public void LogsInAgainWhenTheGatewayGoesBackToTheLoginWindow() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+
+        failTwoFactorConfirmationBackToLogin(listener, loginFrame);
+
+        assertLoginClicks(2, loginFrame);
+        assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
+    }
+
+    @Test
+    public void ReportsTheMaximumAttemptsWhenTheGatewayKeepsGoingBackToTheLoginWindow() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            failTwoFactorConfirmationBackToLogin(listener, loginFrame);
+            assertLoginClicks(attempt + 1, loginFrame);
+        }
+        assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
+
+        failTwoFactorConfirmationBackToLogin(listener, loginFrame);
+
+        assertLoginClicks(3, loginFrame);
+        assertEquals(1, readLog().stream().filter(MAXIMUM_ATTEMPTS_REACHED::equals).count());
+    }
+
+    @Test
+    public void CountsADeviceSelectionThatGoesBackToTheLoginWindowAsAnAttempt() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+
+        // the gateway never asks for the confirmation after the device is selected
+        JDialog selectionDialog = createTwoFactorDeviceSelectionDialog();
+        dispatch(listener, selectionDialog, WindowEvent.WINDOW_OPENED);
+        dispatch(listener, selectionDialog, WindowEvent.WINDOW_CLOSED);
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+        assertLoginClicks(2, loginFrame);
+        assertTrue(readLog().contains("twoFactorConfirmationAttempts: 1/3"));
+    }
+
+    @Test
+    public void EndsTheStartWhenNoWindowEventFollowsATwoFactorRequestTheGatewayClosed() throws Exception {
+        WindowEventListener listener = createListener();
+        listener.twoFactorSilenceTimeoutMillis = 100;
+        logIn(listener);
+        JDialog twoFactorDialog = createTwoFactorDialog();
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
+
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
+
+        long deadline = System.currentTimeMillis() + 5000;
+        while (!readLog().contains(LOGIN_STALLED) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        // the line the C# side ends the start on, with the 2FA timeout error
+        assertEquals(1, readLog().stream().filter(LOGIN_STALLED::equals).count());
+    }
+
+    @Test
+    public void KeepsWaitingWhenAWindowEventFollowsATwoFactorRequestTheGatewayClosed() throws Exception {
+        WindowEventListener listener = createListener();
+        listener.twoFactorSilenceTimeoutMillis = 100;
+        logIn(listener);
+        JDialog twoFactorDialog = createTwoFactorDialog();
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
+
+        // the confirmed login goes on
+        dispatch(listener, new JDialog((java.awt.Frame) null, "Starting application..."), WindowEvent.WINDOW_CLOSED);
+
+        Thread.sleep(500);
+        assertFalse(readLog().contains(LOGIN_STALLED));
+    }
+
+    @Test
+    public void LeavesTheLoginWindowAloneWithoutATwoFactorRequest() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+        assertLoginClicks(1, loginFrame);
+    }
+
+    @Test
+    public void LeavesTheLoginWindowAloneWhileItsLoginButtonIsDisabled() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        loginFrame.loginButton.setEnabled(false);
+
+        failTwoFactorConfirmationBackToLogin(listener, loginFrame);
+
+        assertLoginClicks(1, loginFrame);
+    }
+
+    @Test
+    public void LeavesTheLoginWindowAloneOnceTheLoginCompletes() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        JDialog twoFactorDialog = createTwoFactorDialog();
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
+        dispatch(listener, new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED);
+
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+        assertLoginClicks(1, loginFrame);
     }
 }

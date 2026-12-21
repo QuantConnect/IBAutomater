@@ -81,8 +81,17 @@ public class WindowEventListener implements AWTEventListener {
     // until the first login completes, a 2FA window closing is no proof of a confirmation
     private boolean loginCompleted = false;
     private boolean twoFactorMaximumAttemptsReported = false;
+    // the 2FA request of the login in progress: SELECTED until its confirmation window opens and counts the attempt
+    private enum TwoFactorRequest { NONE, SELECTED, COUNTED }
+    private TwoFactorRequest twoFactorRequest = TwoFactorRequest.NONE;
+    private volatile boolean loginRetryPending = false;
     private final long loginMessagesLoadMillis = 15000;
     private final long loginMessagesTimeoutMillis = 25000;
+    // multiplied by the 2FA attempts made: IB takes a failed 2FA as a failed login attempt
+    long twoFactorRetryDelayMillis = 10000;
+    // a confirmed 2FA request is followed by the next window within seconds
+    long twoFactorSilenceTimeoutMillis = 120000;
+    private javax.swing.Timer twoFactorSilenceTimer;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -112,8 +121,17 @@ public class WindowEventListener implements AWTEventListener {
             return;
         }
 
+        // the gateway is still doing something
+        if (this.twoFactorSilenceTimer != null) {
+            this.twoFactorSilenceTimer.stop();
+            this.twoFactorSilenceTimer = null;
+        }
+
         try {
             if (this.HandleLoginWindow(window, eventId)) {
+                return;
+            }
+            if (this.HandleLoginWindowShownAgain(window, eventId)) {
                 return;
             }
             if (this.HandleLoginFailedWindow(window, eventId)) {
@@ -443,6 +461,93 @@ public class WindowEventListener implements AWTEventListener {
         loginButton.doClick();
 
         return true;
+    }
+
+    /**
+     * Detects the gateway showing its login window again after a 2FA request of the start, without asking to re-login.
+     * - logs in again, until the maximum number of 2FA attempts is reached
+     *
+     * @param window The window instance
+     * @param eventId The id of the window event
+     *
+     * @return Returns true if the window was detected and handled
+     */
+    private boolean HandleLoginWindowShownAgain(Window window, int eventId) {
+        if (eventId != WindowEvent.WINDOW_ACTIVATED ||
+            this.loginCompleted ||
+            this.twoFactorRequest == TwoFactorRequest.NONE ||
+            // the confirmation window is still open
+            this.twoFATimeoutFuture != null ||
+            window != this.automater.getMainWindow()) {
+            return false;
+        }
+
+        boolean isLiveTradingMode = this.automater.getSettings().getTradingMode().equals("live");
+        JButton loginButton = Common.getButton(window, isLiveTradingMode ? "Log In" : "Paper Log In");
+        if (loginButton == null || !loginButton.isEnabled()) {
+            // the login is still in progress
+            return false;
+        }
+
+        this.automater.logMessage("2FA request closed by the gateway, back at the login window");
+        if (this.twoFactorRequest == TwoFactorRequest.SELECTED) {
+            // the gateway never opened the confirmation window that counts the attempt
+            this.twoFactorConfirmationAttempts++;
+            this.automater.logMessage("twoFactorConfirmationAttempts: " + this.twoFactorConfirmationAttempts + "/" + this.maxTwoFactorConfirmationAttempts);
+        }
+        this.twoFactorRequest = TwoFactorRequest.NONE;
+        this.retryLoginAfterTwoFactorFailure();
+
+        return true;
+    }
+
+    /**
+     * Ends the start when no window event follows a 2FA window the gateway closed: nothing is left to act on
+     */
+    private void startTwoFactorSilenceTimer() {
+        this.twoFactorSilenceTimer = new javax.swing.Timer((int) this.twoFactorSilenceTimeoutMillis, e -> {
+            this.automater.logMessage("2FA request closed by the gateway, no window event since");
+            this.automater.logMessage("2FA login stalled");
+        });
+        this.twoFactorSilenceTimer.setRepeats(false);
+        this.twoFactorSilenceTimer.start();
+    }
+
+    /**
+     * Logs in again after a failed 2FA request, or reports that the maximum number of attempts was reached
+     */
+    private void retryLoginAfterTwoFactorFailure() {
+        if (this.twoFactorConfirmationAttempts >= this.maxTwoFactorConfirmationAttempts) {
+            this.reportTwoFactorMaximumAttemptsReached();
+            return;
+        }
+        if (this.loginRetryPending) {
+            return;
+        }
+        this.loginRetryPending = true;
+        this.automater.logMessage("New login attempt with 2FA");
+
+        new Thread(()-> {
+            try {
+                // IB considers a failed 2FA as a failed login attempt
+                // so we wait before retrying to avoid the "Too many failed login attempts" error
+                Thread.sleep(this.twoFactorRetryDelayMillis * this.twoFactorConfirmationAttempts);
+
+                // execute asynchronously on the AWT event dispatching thread
+                SwingUtilities.invokeLater(() -> {
+                    this.loginRetryPending = false;
+                    try {
+                        Window mainWindow = automater.getMainWindow();
+                        HandleLoginWindow(mainWindow, WindowEvent.WINDOW_OPENED);
+                    } catch (Exception e) {
+                        automater.logMessage("HandleLoginWindow error: " + e.getMessage());
+                    }
+                });
+            } catch (Exception e) {
+                this.loginRetryPending = false;
+                automater.logMessage("HandleLoginWindow error: " + e.getMessage());
+            }
+        }).start();
     }
 
     /**
@@ -1390,6 +1495,7 @@ public class WindowEventListener implements AWTEventListener {
             JTextArea textArea = Common.getTextArea(window);
             if(textArea != null && textArea.getText().equalsIgnoreCase("Select second factor device")) {
                 if (eventId == WindowEvent.WINDOW_OPENED) {
+                    this.twoFactorRequest = TwoFactorRequest.SELECTED;
                     // we need to select the 2fa method
                     JButton button = Common.getButton(window, "OK");
                     if(button != null) {
@@ -1422,6 +1528,7 @@ public class WindowEventListener implements AWTEventListener {
             }
             else if (eventId == WindowEvent.WINDOW_OPENED) {
                 this.twoFactorConfirmationAttempts++;
+                this.twoFactorRequest = TwoFactorRequest.COUNTED;
                 this.automater.logMessage("twoFactorConfirmationAttempts: " + this.twoFactorConfirmationAttempts + "/" + this.maxTwoFactorConfirmationAttempts);
                 
                 final ScheduledExecutorService executor = Executors.newScheduledThreadPool(1);
@@ -1447,34 +1554,9 @@ public class WindowEventListener implements AWTEventListener {
                 if (this.twoFATimeoutFuture != null && this.twoFATimeoutFuture.isDone() && !this.twoFATimeoutFuture.isCancelled()) {
                     this.twoFATimeoutFuture = null;
                     this.automater.logMessage("2FA confirmation timeout");
-                    if (this.twoFactorConfirmationAttempts >= this.maxTwoFactorConfirmationAttempts) {
-                        this.reportTwoFactorMaximumAttemptsReached();
-                    }
-                    else {
-                        this.automater.logMessage("New login attempt with 2FA");
-
-                        new Thread(()-> {
-                            try {
-                                int delay = 10000 * this.twoFactorConfirmationAttempts;
-
-                                // IB considers a 2FA timeout as a failed login attempt
-                                // so we wait before retrying to avoid the "Too many failed login attempts" error
-                                Thread.sleep(delay);
-
-                                // execute asynchronously on the AWT event dispatching thread
-                                SwingUtilities.invokeLater(() -> {
-                                    try {
-                                        Window mainWindow = automater.getMainWindow();
-                                        HandleLoginWindow(mainWindow, WindowEvent.WINDOW_OPENED);
-                                    } catch (Exception e) {
-                                        automater.logMessage("HandleLoginWindow error: " + e.getMessage());
-                                    }
-                                });
-                            } catch (Exception e) {
-                                automater.logMessage("HandleLoginWindow error: " + e.getMessage());
-                            }
-                        }).start();
-                    }
+                    // the login window shown after the cancel is no other failed request
+                    this.twoFactorRequest = TwoFactorRequest.NONE;
+                    this.retryLoginAfterTwoFactorFailure();
                 }
                 else {
                     if (this.twoFATimeoutFuture != null) {
@@ -1488,6 +1570,7 @@ public class WindowEventListener implements AWTEventListener {
                     else {
                         // not a confirmation yet: the gateway also closes the window when the confirmation fails, then asks to re-login
                         this.automater.logMessage("2FA window closed");
+                        this.startTwoFactorSilenceTimer();
                     }
                 }
                 return true;

@@ -51,6 +51,7 @@ namespace QuantConnect.IBAutomater
         // the text of the gateway's login messages window, logged by the Java agent after the account-task failure
         private readonly ManualResetEvent _loginMessagesEvent = new ManualResetEvent(false);
         private volatile string _loginMessages;
+        private volatile bool _twoFactorRequestClosedByGateway;
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
@@ -340,6 +341,7 @@ namespace QuantConnect.IBAutomater
                 {
                     _loginMessagesEvent.Reset();
                     _loginMessages = null;
+                    _twoFactorRequestClosedByGateway = false;
 
                     if (File.Exists(_ibGatewayLogFileName))
                     {
@@ -641,13 +643,21 @@ namespace QuantConnect.IBAutomater
                     }
                 }
 
-                // 2FA timed out for the maximum number of attempts
-                else if (text.Contains("2FA maximum attempts reached", StringComparison.InvariantCultureIgnoreCase))
+                // the gateway closed a 2FA request itself, unconfirmed
+                else if (text.Contains("2FA request closed by the gateway", StringComparison.InvariantCultureIgnoreCase))
+                {
+                    _twoFactorRequestClosedByGateway = true;
+                }
+
+                // 2FA timed out for the maximum number of attempts, or the login went silent after the gateway closed the request
+                else if (text.Contains("2FA maximum attempts reached", StringComparison.InvariantCultureIgnoreCase)
+                    || text.Contains("2FA login stalled", StringComparison.InvariantCultureIgnoreCase))
                 {
                     const string message = "IB Automater 2FA timeout.";
                     OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));
 
-                    _lastStartResult = new StartResult(ErrorCode.TwoFactorConfirmationTimeout);
+                    _lastStartResult = new StartResult(ErrorCode.TwoFactorConfirmationTimeout,
+                        _twoFactorRequestClosedByGateway ? "IB Gateway closed a request before it was confirmed." : "");
                     _ibAutomaterInitializeEvent.Set();
                 }
 
