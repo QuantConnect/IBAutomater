@@ -306,17 +306,49 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(stopwatch.Elapsed, Is.GreaterThan(TimeSpan.FromSeconds(4)));
         }
 
-        [Test]
-        public void StartReportsTheRequiredAccountTaskOfAWindowOpenedAsTheConfigurationCompletes()
+        // the two lines are read together, in either order
+        [TestCase(LoginMessagesOpened, "Configuration settings updated.")]
+        [TestCase("Configuration settings updated.", LoginMessagesOpened)]
+        public void StartReportsTheRequiredAccountTaskOfAWindowOpenedAsTheConfigurationCompletes(string firstLine, string secondLine)
         {
             // the login is already configured when the Java agent reads the page and fails it
-            WriteGateway(Log(LoginMessagesOpened, "Configuration settings updated.") + "sleep 4\n"
+            WriteGateway(Log(firstLine, secondLine) + "sleep 4\n"
                 + Log(AccountTaskFailure, "Login messages: Required to continue") + WaitForShutdown);
 
             var result = _automater.Start(false);
 
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
+        }
+
+        [Test]
+        public void StartReportsAnAccountTaskWhenTheGatewayExitsBeforeTheLoginMessagesAreRead()
+        {
+            WriteGateway(Log(LoginMessagesOpened, "Configuration settings updated.") + "sleep 2\n");
+
+            var result = _automater.Start(false);
+
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
+        }
+
+        [Test]
+        public void RestartReportsAnAccountTaskWhenTheRelaunchedGatewayExitsBeforeTheLoginMessagesAreRead()
+        {
+            // the gateway logs in, then restarts; the relaunched one opens the login messages window and exits before its page is read
+            WriteGateway("if [ -f \"$directory/restarted\" ]; then\n" + Log(LoginMessagesOpened, "Configuration settings updated.") + "sleep 2\nexit\nfi\n"
+                + "touch \"$directory/restarted\"\n" + Log("IBGateway started", "Configuration settings updated.") + "sleep 2\n"
+                + Log("Restart in progress") + "sleep 2\n");
+            var exited = new ManualResetEventSlim();
+            _automater.Exited += (_, _) => exited.Set();
+            var restarted = new ManualResetEventSlim();
+            _automater.Restarted += (_, _) => restarted.Set();
+
+            Assert.That(_automater.Start(false).HasError, Is.False);
+
+            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(restarted.IsSet, Is.False);
+            Assert.That(_automater.GetLastStartResult().ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
         }
 
         [TestCase("Login messages: Welcome, User Thank You Resume Login", ErrorCode.LoginFailedAccountTasksRequired,
@@ -328,10 +360,15 @@ namespace QuantConnect.IBAutomater.Tests
             typeof(IBAutomater).GetField("_initializationTimeout", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(_automater, TimeSpan.FromSeconds(5));
             WriteGateway(Log(line) + WaitForShutdown);
+            var output = new ConcurrentQueue<string>();
+            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
 
             var result = _automater.Start(false);
 
             Assert.That(result.ErrorCode, Is.EqualTo(expectedErrorCode));
+            // the client takes the timeout line as a 2FA request left unconfirmed
+            Assert.That(output.Count(text => text.Contains("IB Automater initialization timeout", StringComparison.InvariantCulture)),
+                Is.EqualTo(expectedErrorCode == ErrorCode.InitializationTimeout ? 1 : 0));
             if (expectedErrorMessageEnd != null)
             {
                 Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + expectedErrorMessageEnd));

@@ -431,6 +431,11 @@ namespace QuantConnect.IBAutomater
                         {
                             signaled = 1;
                         }
+                        else if (!_loginMessagesEvent.WaitOne(0))
+                        {
+                            // the gateway exited, or the Java agent didn't answer, before the page was read
+                            _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
+                        }
                     }
 
                     if (signaled == 1)
@@ -461,11 +466,18 @@ namespace QuantConnect.IBAutomater
                             additionalMessage = "The logon process could not be completed because the IB server is busy or being reset for the weekend, please try again later.";
                         }
 
-                        // the Java agent closed the login messages window and the login didn't go on: its page asked for something
-                        _lastStartResult = _loginMessagesEvent.WaitOne(0)
-                            ? new StartResult(ErrorCode.LoginFailedAccountTasksRequired)
-                            : new StartResult(ErrorCode.InitializationTimeout, additionalMessage);
-                        message = "IB Automater initialization timeout. " + additionalMessage;
+                        if (_loginMessagesEvent.WaitOne(0))
+                        {
+                            // the Java agent closed the login messages window and the login didn't go on: its page asked for something
+                            _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
+                            // not the timeout's line, which the client takes as a 2FA request left unconfirmed
+                            message = "IB Automater login didn't go on after the login messages window.";
+                        }
+                        else
+                        {
+                            _lastStartResult = new StartResult(ErrorCode.InitializationTimeout, additionalMessage);
+                            message = "IB Automater initialization timeout. " + additionalMessage;
+                        }
                     }
 
                     _isFirstStart = false;
@@ -578,6 +590,15 @@ namespace QuantConnect.IBAutomater
 
                             if (newLinesCount > 0)
                             {
+                                // known before a line read with it, such as the configuration's, ends the start's wait
+                                foreach (var newLine in newLines)
+                                {
+                                    if (newLine.Contains("[WINDOW_OPENED] - Window title: [Login Messages]", StringComparison.InvariantCultureIgnoreCase))
+                                    {
+                                        _loginMessagesOpened = true;
+                                    }
+                                }
+
                                 foreach (var newLine in newLines)
                                 {
                                     OnProcessOutputDataReceived(newLine);
@@ -736,11 +757,6 @@ namespace QuantConnect.IBAutomater
                 {
                     _isRestartInProgress = false;
                     _ibAutomaterInitializeEvent.Set();
-                }
-
-                if (text.Contains("[WINDOW_OPENED] - Window title: [Login Messages]", StringComparison.InvariantCultureIgnoreCase))
-                {
-                    _loginMessagesOpened = true;
                 }
 
                 // authentication/connection in progress
