@@ -433,9 +433,9 @@ namespace QuantConnect.IBAutomater
                         {
                             signaled = 1;
                         }
-                        else if (!_loginMessagesEvent.WaitOne(0))
+                        else if (!_loginMessagesEvent.WaitOne(0) || process.HasExited)
                         {
-                            // the gateway exited, or the Java agent didn't answer, before the page was read
+                            // the gateway exited with the window open, or the Java agent didn't answer
                             _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
                         }
                     }
@@ -468,9 +468,9 @@ namespace QuantConnect.IBAutomater
                             additionalMessage = "The logon process could not be completed because the IB server is busy or being reset for the weekend, please try again later.";
                         }
 
-                        if (_loginMessagesEvent.WaitOne(0))
+                        if (_loginMessagesOpened)
                         {
-                            // the Java agent closed the login messages window and the login didn't go on: its page asked for something
+                            // the login messages window opened and the login didn't go on: its page asked for something
                             _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
                             // not the timeout's line, which the client takes as a 2FA request left unconfirmed
                             message = "IB Automater login didn't go on after the login messages window.";
@@ -781,6 +781,12 @@ namespace QuantConnect.IBAutomater
         private void OnProcessExited(object sender, EventArgs e)
         {
             OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IBGateway process exited"));
+
+            if (_loginMessagesOpened)
+            {
+                // a start can be waiting for a configuration that needed the login messages window closed
+                _ibAutomaterInitializeEvent.Set();
+            }
 
             if (_isRestartInProgress)
             {
