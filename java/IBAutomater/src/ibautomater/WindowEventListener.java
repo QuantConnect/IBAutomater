@@ -535,6 +535,9 @@ public class WindowEventListener implements AWTEventListener {
 
                 // execute asynchronously on the AWT event dispatching thread
                 SwingUtilities.invokeLater(() -> {
+                    if (!this.loginRetryPending) {
+                        return;
+                    }
                     this.loginRetryPending = false;
                     try {
                         Window mainWindow = automater.getMainWindow();
@@ -1208,6 +1211,9 @@ public class WindowEventListener implements AWTEventListener {
             if (button != null) {
                 this.automater.logMessage("Click button: [" + buttonText + "]");
                 button.doClick();
+                // the re-login is the login in progress now: no other one over it
+                this.twoFactorRequest = TwoFactorRequest.NONE;
+                this.loginRetryPending = false;
             }
             else {
                 throw new Exception("Button not found: [" + buttonText + "]");

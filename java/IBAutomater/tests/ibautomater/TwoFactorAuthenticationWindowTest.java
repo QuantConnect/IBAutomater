@@ -286,6 +286,33 @@ public class TwoFactorAuthenticationWindowTest {
     }
 
     @Test
+    public void LeavesTheLoginWindowAloneAfterAReLogin() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        ReloginDialog reloginDialog = failTwoFactorConfirmation(listener);
+        assertEquals(1, reloginDialog.reloginClicks.get());
+
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+        assertLoginClicks(1, loginFrame);
+    }
+
+    @Test
+    public void DropsTheWaitingLoginWhenTheGatewayAsksToReLogin() throws Exception {
+        WindowEventListener listener = createListener();
+        listener.twoFactorRetryDelayMillis = 300;
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        failTwoFactorConfirmationBackToLogin(listener, loginFrame);
+
+        ReloginDialog reloginDialog = new ReloginDialog();
+        dispatch(listener, reloginDialog, WindowEvent.WINDOW_OPENED);
+
+        assertEquals(1, reloginDialog.reloginClicks.get());
+        Thread.sleep(600);
+        assertLoginClicks(1, loginFrame);
+    }
+
+    @Test
     public void ReportsTheMaximumAttemptsWhenTheGatewayKeepsGoingBackToTheLoginWindow() throws Exception {
         WindowEventListener listener = createListener();
         LoginWindowTest.LoginFrame loginFrame = logIn(listener);
