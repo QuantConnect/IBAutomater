@@ -649,9 +649,8 @@ namespace QuantConnect.IBAutomater
                     _twoFactorRequestClosedByGateway = true;
                 }
 
-                // 2FA timed out for the maximum number of attempts, or the login went silent after the gateway closed the request
-                else if (text.Contains("2FA maximum attempts reached", StringComparison.InvariantCultureIgnoreCase)
-                    || text.Contains("2FA login stalled", StringComparison.InvariantCultureIgnoreCase))
+                // 2FA timed out for the maximum number of attempts
+                else if (text.Contains("2FA maximum attempts reached", StringComparison.InvariantCultureIgnoreCase))
                 {
                     const string message = "IB Automater 2FA timeout.";
                     OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs(message));

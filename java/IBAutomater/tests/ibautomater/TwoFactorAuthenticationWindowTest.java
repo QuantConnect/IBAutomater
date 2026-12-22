@@ -40,7 +40,6 @@ public class TwoFactorAuthenticationWindowTest {
 
     private static final String MAXIMUM_ATTEMPTS_REACHED = "2FA maximum attempts reached";
     private static final String CONFIRMATION_SUCCESS = "2FA confirmation success";
-    private static final String LOGIN_STALLED = "2FA login stalled";
 
     private static class ReloginDialog extends JDialog {
         final AtomicInteger reloginClicks = new AtomicInteger();
@@ -329,11 +328,11 @@ public class TwoFactorAuthenticationWindowTest {
         dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
 
         long deadline = System.currentTimeMillis() + 5000;
-        while (!readLog().contains(LOGIN_STALLED) && System.currentTimeMillis() < deadline) {
+        while (!readLog().contains(MAXIMUM_ATTEMPTS_REACHED) && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
         // the line the C# side ends the start on, with the 2FA timeout error
-        assertEquals(1, readLog().stream().filter(LOGIN_STALLED::equals).count());
+        assertEquals(1, readLog().stream().filter(MAXIMUM_ATTEMPTS_REACHED::equals).count());
     }
 
     @Test
@@ -349,7 +348,7 @@ public class TwoFactorAuthenticationWindowTest {
         dispatch(listener, new JDialog((java.awt.Frame) null, "Starting application..."), WindowEvent.WINDOW_CLOSED);
 
         Thread.sleep(500);
-        assertFalse(readLog().contains(LOGIN_STALLED));
+        assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
     }
 
     @Test
@@ -380,7 +379,7 @@ public class TwoFactorAuthenticationWindowTest {
         failTwoFactorConfirmationBackToLogin(listener, loginFrame);
 
         assertLoginClicks(2, loginFrame);
-        assertFalse(readLog().contains(LOGIN_STALLED));
+        assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
     }
 
     @Test

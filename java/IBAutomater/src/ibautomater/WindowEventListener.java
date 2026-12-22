@@ -506,7 +506,8 @@ public class WindowEventListener implements AWTEventListener {
     private void startTwoFactorSilenceTimer() {
         this.twoFactorSilenceTimer = new javax.swing.Timer((int) this.twoFactorSilenceTimeoutMillis, e -> {
             this.automater.logMessage("2FA request closed by the gateway, no window event since");
-            this.automater.logMessage("2FA login stalled");
+            // the line the client acts on: it ends the start and asks the user to confirm a new request
+            this.reportTwoFactorMaximumAttemptsReached();
         });
         this.twoFactorSilenceTimer.setRepeats(false);
         this.twoFactorSilenceTimer.start();

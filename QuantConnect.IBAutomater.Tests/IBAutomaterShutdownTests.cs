@@ -181,7 +181,7 @@ namespace QuantConnect.IBAutomater.Tests
         [TestCase("2FA maximum attempts reached", "")]
         [TestCase("2FA request closed by the gateway, back at the login window|2FA maximum attempts reached",
             " - IB Gateway closed a request before it was confirmed.")]
-        [TestCase("2FA request closed by the gateway, no window event since|2FA login stalled",
+        [TestCase("2FA request closed by the gateway, no window event since|2FA maximum attempts reached",
             " - IB Gateway closed a request before it was confirmed.")]
         public void StartReportsTheTwoFactorRequestsTheGatewayClosed(string lines, string expectedErrorMessageEnd)
         {
