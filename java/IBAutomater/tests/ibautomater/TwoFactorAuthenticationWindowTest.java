@@ -28,9 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
-import javax.swing.JList;
 import javax.swing.JPanel;
-import javax.swing.JTextArea;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -65,17 +63,6 @@ public class TwoFactorAuthenticationWindowTest {
         JPanel panel = new JPanel();
         panel.add(new JLabel("IBKR Mobile notification sent"));
         panel.add(new JButton("Cancel"));
-        dialog.setContentPane(panel);
-        return dialog;
-    }
-
-    private static JDialog createTwoFactorDeviceSelectionDialog() {
-        JDialog dialog = new JDialog();
-        dialog.setTitle("Second Factor Authentication");
-        JPanel panel = new JPanel();
-        panel.add(new JTextArea("Select second factor device"));
-        panel.add(new JList<>(new String[] { "IB Key", "Mobile Authenticator app" }));
-        panel.add(new JButton("OK"));
         dialog.setContentPane(panel);
         return dialog;
     }
@@ -327,21 +314,6 @@ public class TwoFactorAuthenticationWindowTest {
 
         assertLoginClicks(3, loginFrame);
         assertEquals(1, readLog().stream().filter(MAXIMUM_ATTEMPTS_REACHED::equals).count());
-    }
-
-    @Test
-    public void CountsADeviceSelectionThatGoesBackToTheLoginWindowAsAnAttempt() throws Exception {
-        WindowEventListener listener = createListener();
-        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
-
-        // the gateway never asks for the confirmation after the device is selected
-        JDialog selectionDialog = createTwoFactorDeviceSelectionDialog();
-        dispatch(listener, selectionDialog, WindowEvent.WINDOW_OPENED);
-        dispatch(listener, selectionDialog, WindowEvent.WINDOW_CLOSED);
-        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
-
-        assertLoginClicks(2, loginFrame);
-        assertTrue(readLog().contains("twoFactorConfirmationAttempts: 1/3"));
     }
 
     @Test

@@ -81,9 +81,8 @@ public class WindowEventListener implements AWTEventListener {
     // until the first login completes, a 2FA window closing is no proof of a confirmation
     private boolean loginCompleted = false;
     private boolean twoFactorMaximumAttemptsReported = false;
-    // the 2FA request of the login in progress: SELECTED until its confirmation window opens and counts the attempt
-    private enum TwoFactorRequest { NONE, SELECTED, COUNTED }
-    private TwoFactorRequest twoFactorRequest = TwoFactorRequest.NONE;
+    // the gateway closed the 2FA window of the start, unconfirmed, and no other window opened since
+    private boolean twoFactorWindowClosedByGateway = false;
     private volatile boolean loginRetryPending = false;
     private final long loginMessagesLoadMillis = 15000;
     private final long loginMessagesTimeoutMillis = 25000;
@@ -125,6 +124,10 @@ public class WindowEventListener implements AWTEventListener {
         if (this.twoFactorSilenceTimer != null) {
             this.twoFactorSilenceTimer.stop();
             this.twoFactorSilenceTimer = null;
+        }
+        if (eventId == WindowEvent.WINDOW_OPENED) {
+            // the login moved on
+            this.twoFactorWindowClosedByGateway = false;
         }
 
         try {
@@ -474,27 +477,13 @@ public class WindowEventListener implements AWTEventListener {
      */
     private boolean HandleLoginWindowShownAgain(Window window, int eventId) {
         if (eventId != WindowEvent.WINDOW_ACTIVATED ||
-            this.loginCompleted ||
-            this.twoFactorRequest == TwoFactorRequest.NONE ||
-            // the confirmation window is still open
-            this.twoFATimeoutFuture != null ||
+            !this.twoFactorWindowClosedByGateway ||
             window != this.automater.getMainWindow()) {
             return false;
         }
 
-        boolean isLiveTradingMode = this.automater.getSettings().getTradingMode().equals("live");
-        // disabled until the password the gateway cleared is filled in again, so its state tells nothing
-        if (Common.getButton(window, isLiveTradingMode ? "Log In" : "Paper Log In") == null) {
-            return false;
-        }
-
+        this.twoFactorWindowClosedByGateway = false;
         this.automater.logMessage("2FA request closed by the gateway, back at the login window");
-        if (this.twoFactorRequest == TwoFactorRequest.SELECTED) {
-            // the gateway never opened the confirmation window that counts the attempt
-            this.twoFactorConfirmationAttempts++;
-            this.automater.logMessage("twoFactorConfirmationAttempts: " + this.twoFactorConfirmationAttempts + "/" + this.maxTwoFactorConfirmationAttempts);
-        }
-        this.twoFactorRequest = TwoFactorRequest.NONE;
         this.retryLoginAfterTwoFactorFailure();
 
         return true;
@@ -1211,8 +1200,7 @@ public class WindowEventListener implements AWTEventListener {
             if (button != null) {
                 this.automater.logMessage("Click button: [" + buttonText + "]");
                 button.doClick();
-                // the re-login is the login in progress now: no other one over it
-                this.twoFactorRequest = TwoFactorRequest.NONE;
+                // the re-login is the login in progress now: no waiting one over it
                 this.loginRetryPending = false;
             }
             else {
@@ -1501,7 +1489,6 @@ public class WindowEventListener implements AWTEventListener {
             JTextArea textArea = Common.getTextArea(window);
             if(textArea != null && textArea.getText().equalsIgnoreCase("Select second factor device")) {
                 if (eventId == WindowEvent.WINDOW_OPENED) {
-                    this.twoFactorRequest = TwoFactorRequest.SELECTED;
                     // we need to select the 2fa method
                     JButton button = Common.getButton(window, "OK");
                     if(button != null) {
@@ -1534,7 +1521,6 @@ public class WindowEventListener implements AWTEventListener {
             }
             else if (eventId == WindowEvent.WINDOW_OPENED) {
                 this.twoFactorConfirmationAttempts++;
-                this.twoFactorRequest = TwoFactorRequest.COUNTED;
                 this.automater.logMessage("twoFactorConfirmationAttempts: " + this.twoFactorConfirmationAttempts + "/" + this.maxTwoFactorConfirmationAttempts);
                 
                 final ScheduledExecutorService executor = Executors.newScheduledThreadPool(1);
@@ -1560,8 +1546,6 @@ public class WindowEventListener implements AWTEventListener {
                 if (this.twoFATimeoutFuture != null && this.twoFATimeoutFuture.isDone() && !this.twoFATimeoutFuture.isCancelled()) {
                     this.twoFATimeoutFuture = null;
                     this.automater.logMessage("2FA confirmation timeout");
-                    // the login window shown after the cancel is no other failed request
-                    this.twoFactorRequest = TwoFactorRequest.NONE;
                     this.retryLoginAfterTwoFactorFailure();
                 }
                 else {
@@ -1576,6 +1560,7 @@ public class WindowEventListener implements AWTEventListener {
                     else {
                         // not a confirmation yet: the gateway also closes the window when the confirmation fails, then asks to re-login
                         this.automater.logMessage("2FA window closed");
+                        this.twoFactorWindowClosedByGateway = true;
                         this.startTwoFactorSilenceTimer();
                     }
                 }
