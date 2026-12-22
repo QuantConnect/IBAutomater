@@ -52,7 +52,6 @@ namespace QuantConnect.IBAutomater
         private readonly ManualResetEvent _loginMessagesEvent = new ManualResetEvent(false);
         private volatile string _loginMessages;
         private volatile bool _twoFactorRequestClosedByGateway;
-        private volatile bool _loginMessagesOpened;
         // set once by Shutdown(), never reset: it ends a start waiting for the login and fails the later ones
         private readonly ManualResetEvent _shutdownEvent = new ManualResetEvent(false);
         private bool _isRestartInProgress;
@@ -289,8 +288,6 @@ namespace QuantConnect.IBAutomater
 
                 _process = null;
                 _ibAutomaterInitializeEvent.Reset();
-                // the previous gateway's exit must not end this start's wait
-                _loginMessagesOpened = false;
                 _isRestartLoginRefused = false;
 
                 if (IsLinux)
@@ -426,21 +423,6 @@ namespace QuantConnect.IBAutomater
                     // wait for completion of IBGateway login and configuration
                     string message;
                     var signaled = WaitHandle.WaitAny(new WaitHandle[] { _ibAutomaterInitializeEvent, _shutdownEvent }, _initializationTimeout);
-                    if (signaled == 0 && _loginMessagesOpened && !_lastStartResult.HasError)
-                    {
-                        // the window can open as the configuration completes: the Java agent fails the login or closes it once it reads its page
-                        WaitForLoginMessages(process);
-                        if (_shutdownEvent.WaitOne(0))
-                        {
-                            signaled = 1;
-                        }
-                        else if (!_loginMessagesEvent.WaitOne(0) || process.HasExited)
-                        {
-                            // the gateway exited with the window open, or the Java agent didn't answer
-                            _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
-                        }
-                    }
-
                     if (signaled == 1)
                     {
                         // the gateway keeps running until the shutdown's stop, which waits for this lock
@@ -469,9 +451,9 @@ namespace QuantConnect.IBAutomater
                             additionalMessage = "The logon process could not be completed because the IB server is busy or being reset for the weekend, please try again later.";
                         }
 
-                        if (_loginMessagesOpened)
+                        if (_loginMessagesEvent.WaitOne(0))
                         {
-                            // the login messages window opened and the login didn't go on: its page asked for something
+                            // the page of the login messages window was read and the login didn't go on: it asked for something
                             _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
                             // not the timeout's line, which the client takes as a 2FA request left unconfirmed
                             message = "IB Automater login didn't go on after the login messages window.";
@@ -511,25 +493,6 @@ namespace QuantConnect.IBAutomater
         /// </summary>
         private StartResult AddLoginMessages(StartResult result, Process process)
         {
-            WaitForLoginMessages(process);
-
-            var loginMessages = _loginMessages;
-            if (!string.IsNullOrEmpty(loginMessages))
-            {
-                result = new StartResult(result.ErrorCode, loginMessages);
-            }
-
-            // the result this start returns, with or without the text, even if the log reader stored another error during the wait;
-            // set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock, such as in IsRunning()
-            _lastStartResult = result;
-            return result;
-        }
-
-        /// <summary>
-        /// Waits for the text of the gateway's login messages window, until a shutdown or the gateway's exit
-        /// </summary>
-        private void WaitForLoginMessages(Process process)
-        {
             // the Java agent logs the text about 25 seconds after the window opens
             var deadline = DateTime.UtcNow.AddSeconds(30);
             var waitHandles = new WaitHandle[] { _loginMessagesEvent, _shutdownEvent };
@@ -541,6 +504,17 @@ namespace QuantConnect.IBAutomater
                     deadline = DateTime.UtcNow.AddSeconds(2);
                 }
             }
+
+            var loginMessages = _loginMessages;
+            if (!string.IsNullOrEmpty(loginMessages))
+            {
+                result = new StartResult(result.ErrorCode, loginMessages);
+            }
+
+            // the result this start returns, with or without the text, even if the log reader stored another error during the wait;
+            // set without the log lock, since the log reader holds it while a subscriber can wait for the start's lock, such as in IsRunning()
+            _lastStartResult = result;
+            return result;
         }
 
         /// <summary>
@@ -593,21 +567,6 @@ namespace QuantConnect.IBAutomater
 
                             if (newLinesCount > 0)
                             {
-                                // known before a line read with it, such as the configuration's, ends the start's wait
-                                foreach (var newLine in newLines)
-                                {
-                                    if (newLine.Contains("[WINDOW_OPENED] - Window title: [Login Messages]", StringComparison.InvariantCultureIgnoreCase))
-                                    {
-                                        _loginMessagesOpened = true;
-                                    }
-                                }
-
-                                if (_loginMessagesOpened && _process?.HasExited == true)
-                                {
-                                    // the gateway exited before its login messages window was known: its exit didn't end the start's wait
-                                    _ibAutomaterInitializeEvent.Set();
-                                }
-
                                 foreach (var newLine in newLines)
                                 {
                                     OnProcessOutputDataReceived(newLine);
@@ -788,19 +747,6 @@ namespace QuantConnect.IBAutomater
         private void OnProcessExited(object sender, EventArgs e)
         {
             OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IBGateway process exited"));
-
-            if (_loginMessagesOpened)
-            {
-                if (!_loginMessagesEvent.WaitOne(0) && !_lastStartResult.HasError)
-                {
-                    // the gateway exited with its login messages window unread: the login failed, which ends an auto-restart
-                    _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
-                    _isRestartInProgress = false;
-                }
-
-                // a start can be waiting for a configuration that needed the login messages window closed
-                _ibAutomaterInitializeEvent.Set();
-            }
 
             if (_isRestartInProgress)
             {

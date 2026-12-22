@@ -35,6 +35,7 @@ import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -389,5 +390,77 @@ public class LoginMessagesWindowTest {
     })
     public void ClosesTheWindowOfAPageWithNoRequiredAccountTask(String pageText) throws Exception {
         assertEquals("Login messages: " + pageText, openLoginMessagesDialog(browserView(new Page(pageText, 0)), false));
+    }
+
+    private static final String CONFIGURATION_UPDATED = "Configuration settings updated.";
+
+    private static WindowEventListener createListener() throws Exception {
+        // the configuration line of an earlier test can still be logged, to the same file
+        Thread.sleep(3000);
+        return new WindowEventListener(new IBAutomater("user", "password", "paper", 4002, false, false));
+    }
+
+    @Test
+    public void LogsTheConfigurationLineOnceNoLoginMessagesWindowOpened() throws Exception {
+        WindowEventListener listener = createListener();
+
+        assertTrue(listener.HandleConfigurationWindow(new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED));
+
+        // the window can open right after the configuration, so its line waits for it
+        Thread.sleep(1000);
+        assertFalse(readLog().contains(CONFIGURATION_UPDATED));
+        Thread.sleep(3000);
+        assertTrue(readLog().contains(CONFIGURATION_UPDATED));
+    }
+
+    // the window opens before the configuration completes or right after it
+    @ParameterizedTest
+    @CsvSource({ "true, true", "true, false", "false, true", "false, false" })
+    public void HoldsTheConfigurationLineUntilThePageIsRead(boolean windowOpensFirst, boolean accountTaskRequired) throws Exception {
+        WindowEventListener listener = createListener();
+        String pageText = accountTaskRequired ? PAGE_TEXT : "Welcome, User Thank You Resume Login";
+        LoginMessagesDialog dialog = new LoginMessagesDialog(browserView(new Page(pageText, 0)));
+        ConfigurationWindowTest.ConfigurationFrame configuration = new ConfigurationWindowTest.ConfigurationFrame(null, false);
+
+        if (windowOpensFirst) {
+            listener.eventDispatched(new WindowEvent(dialog, WindowEvent.WINDOW_OPENED));
+            assertTrue(listener.HandleConfigurationWindow(configuration, WindowEvent.WINDOW_OPENED));
+        }
+        else {
+            assertTrue(listener.HandleConfigurationWindow(configuration, WindowEvent.WINDOW_OPENED));
+            Thread.sleep(500);
+            listener.eventDispatched(new WindowEvent(dialog, WindowEvent.WINDOW_OPENED));
+        }
+        // the other tests' listeners log the window's close to the same file: the event thread holds it until the log is read
+        CountDownLatch logRead = new CountDownLatch(1);
+        SwingUtilities.invokeLater(() -> {
+            try {
+                logRead.await(60, TimeUnit.SECONDS);
+            }
+            catch (InterruptedException exception) {
+            }
+        });
+
+        List<String> lines;
+        try {
+            // the page is read from 15 seconds after the window opens
+            Thread.sleep(5000);
+            assertFalse(readLog().contains(CONFIGURATION_UPDATED));
+            for (int i = 0; i < 400 && readLog().stream().noneMatch(line -> line.startsWith("Login messages:")); i++) {
+                Thread.sleep(100);
+            }
+            Thread.sleep(2000);
+            lines = readLog();
+        }
+        finally {
+            logRead.countDown();
+        }
+
+        // the start is told the login completed only when the page asks for nothing, and after its text
+        assertEquals(accountTaskRequired, lines.contains(ACCOUNT_TASK_REQUIRED));
+        assertEquals(!accountTaskRequired, lines.contains(CONFIGURATION_UPDATED));
+        if (!accountTaskRequired) {
+            assertEquals(lines.indexOf("Login messages: " + pageText) + 2, lines.indexOf(CONFIGURATION_UPDATED));
+        }
     }
 }
