@@ -334,6 +334,8 @@ namespace QuantConnect.IBAutomater.Tests
                 + (exitsFirst ? string.Empty : "sleep 2\n"));
             var output = new ConcurrentQueue<string>();
             _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
+            var errorCodeAtExit = ErrorCode.None;
+            _automater.Exited += (_, _) => errorCodeAtExit = _automater.GetLastStartResult().ErrorCode;
 
             var stopwatch = Stopwatch.StartNew();
             var result = _automater.Start(false);
@@ -343,6 +345,11 @@ namespace QuantConnect.IBAutomater.Tests
             // the start doesn't wait for its initialization timeout, whose line the client takes as a 2FA request left unconfirmed
             Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
             Assert.That(output, Has.None.Contains("IB Automater initialization timeout"));
+            if (!exitsFirst)
+            {
+                // the exit of a gateway whose window was known is reported with the failure
+                Assert.That(errorCodeAtExit, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
+            }
         }
 
         [Test]
@@ -356,10 +363,15 @@ namespace QuantConnect.IBAutomater.Tests
             _automater.Exited += (_, _) => exited.Set();
             var restarted = new ManualResetEventSlim();
             _automater.Restarted += (_, _) => restarted.Set();
+            var output = new ConcurrentQueue<string>();
+            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
 
             Assert.That(_automater.Start(false).HasError, Is.False);
 
             Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
+            // the relaunched gateway's exit isn't another auto-restart, and gives the gateway its name back
+            Assert.That(File.Exists(Path.Combine(_directory, "ibgateway", "ibgateway")), Is.True);
+            Assert.That(output, Has.One.EqualTo("Waiting for IBGateway auto-restart"));
             Assert.That(restarted.IsSet, Is.False);
             Assert.That(_automater.GetLastStartResult().ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
         }

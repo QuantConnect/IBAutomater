@@ -782,6 +782,13 @@ namespace QuantConnect.IBAutomater
 
             if (_loginMessagesOpened)
             {
+                if (!_loginMessagesEvent.WaitOne(0) && !_lastStartResult.HasError)
+                {
+                    // the gateway exited with its login messages window unread: the login failed, which ends an auto-restart
+                    _lastStartResult = new StartResult(ErrorCode.LoginFailedAccountTasksRequired);
+                    _isRestartInProgress = false;
+                }
+
                 // a start can be waiting for a configuration that needed the login messages window closed
                 _ibAutomaterInitializeEvent.Set();
             }
