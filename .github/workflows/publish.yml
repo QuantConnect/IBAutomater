@@ -19,7 +19,7 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
-      contents: write # lets the run's own token push the version bump when QC_GIT_TOKEN isn't available
+      contents: write # lets the run's own token push the version bump
       id-token: write # lets NuGet/login exchange the GitHub OIDC token for a short-lived nuget.org API key
     steps:
       # Full history: the release reads it to tell what changed since the last version
@@ -29,15 +29,13 @@ jobs:
           ref: master
           path: IBAutomater
           fetch-depth: 0
-          # The run's own token can push the bump to master, but can't open the brokerage PR
-          token: ${{ secrets.QC_GIT_TOKEN || github.token }}
 
       - uses: actions/checkout@v7
         if: inputs.open_brokerage_pr
         with:
           repository: QuantConnect/Lean.Brokerages.InteractiveBrokers
           path: brokerage
-          token: ${{ secrets.QC_GIT_TOKEN }}
+          token: ${{ secrets.QC_IBAUTOMATER_RELEASE_TOKEN }}
 
       - uses: actions/setup-java@v6
         with:
@@ -57,7 +55,7 @@ jobs:
 
       - name: Release
         env:
-          GH_TOKEN: ${{ secrets.QC_GIT_TOKEN }}
+          GH_TOKEN: ${{ secrets.QC_IBAUTOMATER_RELEASE_TOKEN }}
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           # Commits made here belong to whoever ran the workflow
