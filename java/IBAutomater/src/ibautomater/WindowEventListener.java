@@ -83,6 +83,12 @@ public class WindowEventListener implements AWTEventListener {
     private boolean twoFactorMaximumAttemptsReported = false;
     private final long loginMessagesLoadMillis = 15000;
     private final long loginMessagesTimeoutMillis = 25000;
+    // the login messages window can open right after the configuration
+    private final long loginMessagesOpenMillis = 2000;
+    private final Object loginMessagesLock = new Object();
+    // the login messages windows whose page isn't read yet
+    private int loginMessagesPending = 0;
+    private boolean accountTaskRequired = false;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -201,7 +207,8 @@ public class WindowEventListener implements AWTEventListener {
 
     /**
      * Detects and handles the login messages window.
-     * - fails the login, then logs the text of the window's web page
+     * - logs the text of the window's web page
+     * - fails the login if the page asks for a required account task, closes the window otherwise
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -219,10 +226,11 @@ public class WindowEventListener implements AWTEventListener {
             return false;
         }
 
-        this.automater.logMessage("Login failed: a user account-task is required. Please download"
-                + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
+        synchronized (this.loginMessagesLock) {
+            this.loginMessagesPending++;
+        }
 
-        // the window holds a web page, loaded after it opens, which tells the task IB asks for
+        // the window holds a web page, loaded after it opens, which tells the task IB asks for, if any
         new Thread(() -> {
             long deadline = System.currentTimeMillis() + this.loginMessagesTimeoutMillis;
             String text = "";
@@ -266,7 +274,26 @@ public class WindowEventListener implements AWTEventListener {
             if (error != null) {
                 this.automater.logError(error);
             }
+            // IB's labels of what blocks the login, a required task or an identity verification:
+            // any other page is closed, and the login tells if it can go on
+            String lowerCaseText = text.toLowerCase();
+            boolean accountTaskRequired = lowerCaseText.contains("required to continue") || lowerCaseText.contains("verification needed");
+            if (accountTaskRequired) {
+                this.automater.logMessage("Login failed: a user account-task is required. Please download"
+                        + " the IB Gateway and follow the instructions provided https://www.interactivebrokers.com/en/trading/ibgateway-stable.php.");
+            }
             this.automater.logMessage("Login messages: " + text);
+            if (!accountTaskRequired) {
+                this.automater.logMessage("No required account task found, closing the login messages window");
+            }
+            synchronized (this.loginMessagesLock) {
+                this.loginMessagesPending--;
+                this.accountTaskRequired |= accountTaskRequired;
+                this.loginMessagesLock.notifyAll();
+            }
+            if (!accountTaskRequired) {
+                Toolkit.getDefaultToolkit().getSystemEventQueue().postEvent(new WindowEvent(window, WindowEvent.WINDOW_CLOSING));
+            }
         }).start();
         return true;
     }
@@ -1007,7 +1034,25 @@ public class WindowEventListener implements AWTEventListener {
             this.loginCompleted = true;
         }
 
-        this.automater.logMessage("Configuration settings updated.");
+        // the line tells the start the login completed: it waits for a login messages window and for its page to ask for nothing
+        Thread configured = new Thread(() -> {
+            try {
+                Thread.sleep(this.loginMessagesOpenMillis);
+                synchronized (this.loginMessagesLock) {
+                    while (this.loginMessagesPending > 0) {
+                        this.loginMessagesLock.wait();
+                    }
+                    if (this.accountTaskRequired) {
+                        return;
+                    }
+                }
+            }
+            catch (InterruptedException exception) {
+            }
+            this.automater.logMessage("Configuration settings updated.");
+        });
+        configured.setDaemon(true);
+        configured.start();
 
         return true;
     }
