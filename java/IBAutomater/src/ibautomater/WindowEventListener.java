@@ -483,9 +483,8 @@ public class WindowEventListener implements AWTEventListener {
         }
 
         boolean isLiveTradingMode = this.automater.getSettings().getTradingMode().equals("live");
-        JButton loginButton = Common.getButton(window, isLiveTradingMode ? "Log In" : "Paper Log In");
-        if (loginButton == null || !loginButton.isEnabled()) {
-            // the login is still in progress
+        // disabled until the password the gateway cleared is filled in again, so its state tells nothing
+        if (Common.getButton(window, isLiveTradingMode ? "Log In" : "Paper Log In") == null) {
             return false;
         }
 

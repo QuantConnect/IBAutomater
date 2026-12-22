@@ -363,14 +363,24 @@ public class TwoFactorAuthenticationWindowTest {
     }
 
     @Test
-    public void LeavesTheLoginWindowAloneWhileItsLoginButtonIsDisabled() throws Exception {
+    public void LogsInAgainWhenTheLoginWindowComesBackWithItsPasswordCleared() throws Exception {
         WindowEventListener listener = createListener();
         LoginWindowTest.LoginFrame loginFrame = logIn(listener);
-        loginFrame.loginButton.setEnabled(false);
+        // the gateway clears the password at the login and disables the button until it is filled in again
+        loginFrame.password.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            public void insertUpdate(javax.swing.event.DocumentEvent e) { this.changedUpdate(e); }
+            public void removeUpdate(javax.swing.event.DocumentEvent e) { this.changedUpdate(e); }
+            public void changedUpdate(javax.swing.event.DocumentEvent e) {
+                loginFrame.loginButton.setEnabled(loginFrame.password.getPassword().length > 0);
+            }
+        });
+        loginFrame.password.setText("");
+        assertFalse(loginFrame.loginButton.isEnabled());
 
         failTwoFactorConfirmationBackToLogin(listener, loginFrame);
 
-        assertLoginClicks(1, loginFrame);
+        assertLoginClicks(2, loginFrame);
+        assertFalse(readLog().contains(LOGIN_STALLED));
     }
 
     @Test
