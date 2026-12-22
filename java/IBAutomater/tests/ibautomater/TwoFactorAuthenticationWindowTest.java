@@ -152,6 +152,8 @@ public class TwoFactorAuthenticationWindowTest {
 
         dispatch(listener, new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED);
 
+        // the line waits 2 seconds for a login messages window
+        Thread.sleep(3000);
         assertTrue(readLog().contains("Configuration settings updated."));
         assertFalse(readLog().contains(CONFIRMATION_SUCCESS));
     }

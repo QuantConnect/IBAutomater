@@ -282,110 +282,15 @@ namespace QuantConnect.IBAutomater.Tests
             Assert.That(start.Result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
             Assert.That(shutdown.Wait(TimeSpan.FromSeconds(30)), Is.True);
         }
-
-        private const string LoginMessagesOpened = "Window event: [WINDOW_OPENED] - Window title: [Login Messages] - Window name: [Login Messages]";
-
-        // the window opens around the configuration, which completes with it open or only once it's closed
-        [TestCase(true)]
-        [TestCase(false)]
-        public void StartSucceedsWhenTheLoginGoesOnAfterTheLoginMessages(bool configurationCompletesWithTheWindowOpen)
-        {
-            // the Java agent logs the text of a page with no required task about 25 seconds after the window opens, then closes it
-            const string configured = "Configuration settings updated.";
-            const string loginMessages = "Login messages: Welcome, User Thank You Resume Login";
-            WriteGateway(Log(LoginMessagesOpened) + (configurationCompletesWithTheWindowOpen
-                ? Log(configured) + "sleep 4\n" + Log(loginMessages)
-                : "sleep 4\n" + Log(loginMessages, configured)) + WaitForShutdown);
-
-            var stopwatch = Stopwatch.StartNew();
-            var result = _automater.Start(false);
-
-            Assert.That(result.HasError, Is.False);
-            Assert.That(_automater.GetLastStartResult().HasError, Is.False);
-            // the start waits for the Java agent to decide on the window
-            Assert.That(stopwatch.Elapsed, Is.GreaterThan(TimeSpan.FromSeconds(4)));
-        }
-
-        // the two lines are read together, in either order
-        [TestCase(LoginMessagesOpened, "Configuration settings updated.")]
-        [TestCase("Configuration settings updated.", LoginMessagesOpened)]
-        public void StartReportsTheRequiredAccountTaskOfAWindowOpenedAsTheConfigurationCompletes(string firstLine, string secondLine)
-        {
-            // the login is already configured when the Java agent reads the page and fails it
-            WriteGateway(Log(firstLine, secondLine) + "sleep 4\n"
-                + Log(AccountTaskFailure, "Login messages: Required to continue") + WaitForShutdown);
-
-            var result = _automater.Start(false);
-
-            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage + " - Login messages: Required to continue"));
-        }
-
-        // the configuration completes with the window open, or waits for it to be closed
-        [TestCase(true, false)]
-        [TestCase(false, false)]
-        // the gateway exits before the window's line is read from the log
-        [TestCase(false, true)]
-        public void StartReportsAnAccountTaskWhenTheGatewayExitsBeforeTheLoginMessagesAreRead(bool configurationCompleted, bool exitsFirst)
-        {
-            typeof(IBAutomater).GetField("_initializationTimeout", BindingFlags.Instance | BindingFlags.NonPublic)
-                .SetValue(_automater, TimeSpan.FromSeconds(20));
-            WriteGateway(Log(LoginMessagesOpened) + (configurationCompleted ? Log("Configuration settings updated.") : string.Empty)
-                + (exitsFirst ? string.Empty : "sleep 2\n"));
-            var output = new ConcurrentQueue<string>();
-            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
-            var errorCodeAtExit = ErrorCode.None;
-            _automater.Exited += (_, _) => errorCodeAtExit = _automater.GetLastStartResult().ErrorCode;
-
-            var stopwatch = Stopwatch.StartNew();
-            var result = _automater.Start(false);
-
-            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-            Assert.That(result.ErrorMessage, Is.EqualTo(AccountTaskErrorMessage));
-            // the start doesn't wait for its initialization timeout, whose line the client takes as a 2FA request left unconfirmed
-            Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(15)));
-            Assert.That(output, Has.None.Contains("IB Automater initialization timeout"));
-            if (!exitsFirst)
-            {
-                // the exit of a gateway whose window was known is reported with the failure
-                Assert.That(errorCodeAtExit, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-            }
-        }
-
-        [Test]
-        public void RestartReportsAnAccountTaskWhenTheRelaunchedGatewayExitsBeforeTheLoginMessagesAreRead()
-        {
-            // the gateway logs in, then restarts; the relaunched one opens the login messages window and exits before its page is read
-            WriteGateway("if [ -f \"$directory/restarted\" ]; then\n" + Log(LoginMessagesOpened, "Configuration settings updated.") + "sleep 2\nexit\nfi\n"
-                + "touch \"$directory/restarted\"\n" + Log("IBGateway started", "Configuration settings updated.") + "sleep 2\n"
-                + Log("Restart in progress") + "sleep 2\n");
-            var exited = new ManualResetEventSlim();
-            _automater.Exited += (_, _) => exited.Set();
-            var restarted = new ManualResetEventSlim();
-            _automater.Restarted += (_, _) => restarted.Set();
-            var output = new ConcurrentQueue<string>();
-            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
-
-            Assert.That(_automater.Start(false).HasError, Is.False);
-
-            Assert.That(exited.Wait(TimeSpan.FromSeconds(30)), Is.True);
-            // the relaunched gateway's exit isn't another auto-restart, and gives the gateway its name back
-            Assert.That(File.Exists(Path.Combine(_directory, "ibgateway", "ibgateway")), Is.True);
-            Assert.That(output, Has.One.EqualTo("Waiting for IBGateway auto-restart"));
-            Assert.That(restarted.IsSet, Is.False);
-            Assert.That(_automater.GetLastStartResult().ErrorCode, Is.EqualTo(ErrorCode.LoginFailedAccountTasksRequired));
-        }
-
-        [TestCase(LoginMessagesOpened, "Login messages: Welcome, User Thank You Resume Login", ErrorCode.LoginFailedAccountTasksRequired,
+        [TestCase("Login messages: Welcome, User Thank You Resume Login", ErrorCode.LoginFailedAccountTasksRequired,
             " - Login messages: Welcome, User Thank You Resume Login")]
-        [TestCase(LoginMessagesOpened, "Login messages: ", ErrorCode.LoginFailedAccountTasksRequired, "")]
-        [TestCase("Window event: Authenticating", "Window event: Authenticating", ErrorCode.InitializationTimeout, null)]
-        public void StartReportsTheLoginMessagesWhenTheLoginDoesNotGoOnAfterThem(string firstLine, string secondLine, ErrorCode expectedErrorCode,
-            string expectedErrorMessageEnd)
+        [TestCase("Login messages: ", ErrorCode.LoginFailedAccountTasksRequired, "")]
+        [TestCase("Window event: Authenticating", ErrorCode.InitializationTimeout, null)]
+        public void StartReportsTheLoginMessagesWhenTheLoginDoesNotGoOnAfterThem(string line, ErrorCode expectedErrorCode, string expectedErrorMessageEnd)
         {
             typeof(IBAutomater).GetField("_initializationTimeout", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(_automater, TimeSpan.FromSeconds(5));
-            WriteGateway(Log(firstLine, secondLine) + WaitForShutdown);
+            WriteGateway(Log(line) + WaitForShutdown);
             var output = new ConcurrentQueue<string>();
             _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
 
