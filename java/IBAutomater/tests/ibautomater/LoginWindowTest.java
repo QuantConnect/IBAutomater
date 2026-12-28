@@ -44,7 +44,7 @@ public class LoginWindowTest {
     /**
      * A login window: the IB API and trading mode toggles, the credentials, Use SSL and the login button
      */
-    private static class LoginFrame extends JFrame {
+    static class LoginFrame extends JFrame {
         final JToggleButton ibApi = new JToggleButton("IB API");
         final JToggleButton fixCtci = new JToggleButton("FIX CTCI", true);
         final JToggleButton liveTrading = new JToggleButton("Live Trading", true);
