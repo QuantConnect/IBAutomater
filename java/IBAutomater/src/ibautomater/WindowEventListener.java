@@ -39,6 +39,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JFrame;
@@ -90,10 +91,8 @@ public class WindowEventListener implements AWTEventListener {
     long twoFactorRetryDelayMillis = 10000;
     // the login messages window can open right after the configuration
     private final long loginMessagesOpenMillis = 2000;
-    private final Object loginMessagesLock = new Object();
-    // the login messages windows whose page isn't read yet
-    private int loginMessagesPending = 0;
-    private boolean accountTaskRequired = false;
+    // the login messages windows whose page isn't read yet, or asks for a required account task
+    private final AtomicInteger loginMessagesPending = new AtomicInteger();
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -239,9 +238,7 @@ public class WindowEventListener implements AWTEventListener {
             return false;
         }
 
-        synchronized (this.loginMessagesLock) {
-            this.loginMessagesPending++;
-        }
+        this.loginMessagesPending.incrementAndGet();
 
         // the window holds a web page, loaded after it opens, which tells the task IB asks for, if any
         new Thread(() -> {
@@ -298,13 +295,7 @@ public class WindowEventListener implements AWTEventListener {
             this.automater.logMessage("Login messages: " + text);
             if (!accountTaskRequired) {
                 this.automater.logMessage("No required account task found, closing the login messages window");
-            }
-            synchronized (this.loginMessagesLock) {
-                this.loginMessagesPending--;
-                this.accountTaskRequired |= accountTaskRequired;
-                this.loginMessagesLock.notifyAll();
-            }
-            if (!accountTaskRequired) {
+                this.loginMessagesPending.decrementAndGet();
                 Toolkit.getDefaultToolkit().getSystemEventQueue().postEvent(new WindowEvent(window, WindowEvent.WINDOW_CLOSING));
             }
         }).start();
@@ -1120,13 +1111,8 @@ public class WindowEventListener implements AWTEventListener {
         Thread configured = new Thread(() -> {
             try {
                 Thread.sleep(this.loginMessagesOpenMillis);
-                synchronized (this.loginMessagesLock) {
-                    while (this.loginMessagesPending > 0) {
-                        this.loginMessagesLock.wait();
-                    }
-                    if (this.accountTaskRequired) {
-                        return;
-                    }
+                while (this.loginMessagesPending.get() > 0) {
+                    Thread.sleep(250);
                 }
             }
             catch (InterruptedException exception) {
