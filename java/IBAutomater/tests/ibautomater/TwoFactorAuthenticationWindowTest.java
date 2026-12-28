@@ -317,40 +317,6 @@ public class TwoFactorAuthenticationWindowTest {
     }
 
     @Test
-    public void EndsTheStartWhenNoWindowEventFollowsATwoFactorRequestTheGatewayClosed() throws Exception {
-        WindowEventListener listener = createListener();
-        listener.twoFactorSilenceTimeoutMillis = 100;
-        logIn(listener);
-        JDialog twoFactorDialog = createTwoFactorDialog();
-        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
-
-        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
-
-        long deadline = System.currentTimeMillis() + 5000;
-        while (!readLog().contains(MAXIMUM_ATTEMPTS_REACHED) && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10);
-        }
-        // the line the C# side ends the start on, with the 2FA timeout error
-        assertEquals(1, readLog().stream().filter(MAXIMUM_ATTEMPTS_REACHED::equals).count());
-    }
-
-    @Test
-    public void KeepsWaitingWhenAWindowEventFollowsATwoFactorRequestTheGatewayClosed() throws Exception {
-        WindowEventListener listener = createListener();
-        listener.twoFactorSilenceTimeoutMillis = 100;
-        logIn(listener);
-        JDialog twoFactorDialog = createTwoFactorDialog();
-        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
-        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
-
-        // the confirmed login goes on
-        dispatch(listener, new JDialog((java.awt.Frame) null, "Starting application..."), WindowEvent.WINDOW_CLOSED);
-
-        Thread.sleep(500);
-        assertFalse(readLog().contains(MAXIMUM_ATTEMPTS_REACHED));
-    }
-
-    @Test
     public void LeavesTheLoginWindowAloneWithoutATwoFactorRequest() throws Exception {
         WindowEventListener listener = createListener();
         LoginWindowTest.LoginFrame loginFrame = logIn(listener);
@@ -393,5 +359,22 @@ public class TwoFactorAuthenticationWindowTest {
         dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
 
         assertLoginClicks(1, loginFrame);
+    }
+
+    @Test
+    public void LeavesTheWindowThatFollowsAConfirmedLoginAlone() throws Exception {
+        IBAutomater automater = new IBAutomater("user", "password", "paper", 4002, false, false);
+        WindowEventListener listener = new WindowEventListener(automater);
+        logIn(listener);
+        JDialog twoFactorDialog = createTwoFactorDialog();
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_OPENED);
+        dispatch(listener, twoFactorDialog, WindowEvent.WINDOW_CLOSED);
+
+        // the gateway's next window becomes the main one and is activated before any window opens
+        javax.swing.JFrame postLoginFrame = new javax.swing.JFrame("IBKR Gateway");
+        automater.setMainWindow(postLoginFrame);
+        dispatch(listener, postLoginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+        assertFalse(readLog().contains("2FA request closed by the gateway, back at the login window"));
     }
 }

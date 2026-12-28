@@ -88,9 +88,6 @@ public class WindowEventListener implements AWTEventListener {
     private final long loginMessagesTimeoutMillis = 25000;
     // multiplied by the 2FA attempts made: IB takes a failed 2FA as a failed login attempt
     long twoFactorRetryDelayMillis = 10000;
-    // a confirmed 2FA request is followed by the next window within seconds
-    long twoFactorSilenceTimeoutMillis = 120000;
-    private javax.swing.Timer twoFactorSilenceTimer;
     
     private ScheduledFuture<?> twoFATimeoutFuture;
 
@@ -120,11 +117,6 @@ public class WindowEventListener implements AWTEventListener {
             return;
         }
 
-        // the gateway is still doing something
-        if (this.twoFactorSilenceTimer != null) {
-            this.twoFactorSilenceTimer.stop();
-            this.twoFactorSilenceTimer = null;
-        }
         if (eventId == WindowEvent.WINDOW_OPENED) {
             // the login moved on
             this.twoFactorWindowClosedByGateway = false;
@@ -482,24 +474,17 @@ public class WindowEventListener implements AWTEventListener {
             return false;
         }
 
+        // the window that follows a confirmed login becomes the main one, and has no login button
+        boolean isLiveTradingMode = this.automater.getSettings().getTradingMode().equals("live");
+        if (Common.getButton(window, isLiveTradingMode ? "Log In" : "Paper Log In") == null) {
+            return false;
+        }
+
         this.twoFactorWindowClosedByGateway = false;
         this.automater.logMessage("2FA request closed by the gateway, back at the login window");
         this.retryLoginAfterTwoFactorFailure();
 
         return true;
-    }
-
-    /**
-     * Ends the start when no window event follows a 2FA window the gateway closed: nothing is left to act on
-     */
-    private void startTwoFactorSilenceTimer() {
-        this.twoFactorSilenceTimer = new javax.swing.Timer((int) this.twoFactorSilenceTimeoutMillis, e -> {
-            this.automater.logMessage("2FA request closed by the gateway, no window event since");
-            // the line the client acts on: it ends the start and asks the user to confirm a new request
-            this.reportTwoFactorMaximumAttemptsReached();
-        });
-        this.twoFactorSilenceTimer.setRepeats(false);
-        this.twoFactorSilenceTimer.start();
     }
 
     /**
@@ -1561,7 +1546,6 @@ public class WindowEventListener implements AWTEventListener {
                         // not a confirmation yet: the gateway also closes the window when the confirmation fails, then asks to re-login
                         this.automater.logMessage("2FA window closed");
                         this.twoFactorWindowClosedByGateway = true;
-                        this.startTwoFactorSilenceTimer();
                     }
                 }
                 return true;
