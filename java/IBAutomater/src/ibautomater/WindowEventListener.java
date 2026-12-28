@@ -83,6 +83,8 @@ public class WindowEventListener implements AWTEventListener {
     private boolean twoFactorMaximumAttemptsReported = false;
     // the gateway closed the 2FA window of the start, unconfirmed, and no other window opened since
     private boolean twoFactorWindowClosedByGateway = false;
+    // the gateway's authentication progress window was the last window to open
+    private boolean authenticationInProgress = false;
     private volatile boolean loginRetryPending = false;
     private final long loginMessagesLoadMillis = 15000;
     private final long loginMessagesTimeoutMillis = 25000;
@@ -120,6 +122,8 @@ public class WindowEventListener implements AWTEventListener {
         if (eventId == WindowEvent.WINDOW_OPENED) {
             // the login moved on
             this.twoFactorWindowClosedByGateway = false;
+            String title = String.valueOf(Common.getTitle(window));
+            this.authenticationInProgress = title.contains("Authenticating") || title.contains("Connecting to server") || title.contains("will retry");
         }
 
         try {
@@ -459,8 +463,9 @@ public class WindowEventListener implements AWTEventListener {
     }
 
     /**
-     * Detects the gateway showing its login window again after a 2FA request of the start, without asking to re-login.
-     * - logs in again, until the maximum number of 2FA attempts is reached
+     * Detects the gateway showing its login window again during a login, without asking to re-login.
+     * - after a 2FA request: logs in again, until the maximum number of 2FA attempts is reached
+     * - while still authenticating: reports it, so the start ends
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -469,7 +474,7 @@ public class WindowEventListener implements AWTEventListener {
      */
     private boolean HandleLoginWindowShownAgain(Window window, int eventId) {
         if (eventId != WindowEvent.WINDOW_ACTIVATED ||
-            !this.twoFactorWindowClosedByGateway ||
+            (!this.twoFactorWindowClosedByGateway && !this.authenticationInProgress) ||
             window != this.automater.getMainWindow()) {
             return false;
         }
@@ -478,6 +483,13 @@ public class WindowEventListener implements AWTEventListener {
         boolean isLiveTradingMode = this.automater.getSettings().getTradingMode().equals("live");
         if (Common.getButton(window, isLiveTradingMode ? "Log In" : "Paper Log In") == null) {
             return false;
+        }
+
+        if (this.authenticationInProgress) {
+            // the gateway gave up authenticating: another login wouldn't help, and adds failed logins
+            this.authenticationInProgress = false;
+            this.automater.logMessage("Gateway back at the login window, authentication not completed");
+            return true;
         }
 
         this.twoFactorWindowClosedByGateway = false;

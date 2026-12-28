@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
  */
 public class TwoFactorAuthenticationWindowTest {
 
+    private static final String AUTHENTICATION_NOT_COMPLETED = "Gateway back at the login window, authentication not completed";
     private static final String MAXIMUM_ATTEMPTS_REACHED = "2FA maximum attempts reached";
     private static final String CONFIRMATION_SUCCESS = "2FA confirmation success";
 
@@ -376,5 +377,64 @@ public class TwoFactorAuthenticationWindowTest {
         dispatch(listener, postLoginFrame, WindowEvent.WINDOW_ACTIVATED);
 
         assertFalse(readLog().contains("2FA request closed by the gateway, back at the login window"));
+    }
+
+    @Test
+    public void ReportsTheLoginWindowComingBackWhileTheGatewayAuthenticates() throws Exception {
+        String[] progressTitles = {
+            "Authenticating (trying for another 18 seconds)...",
+            "Connecting to server...",
+            "Attempt 1: connection error, will retry in 4 seconds..."
+        };
+        for (String progressTitle : progressTitles) {
+            WindowEventListener listener = createListener();
+            LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+            dispatch(listener, new javax.swing.JFrame(progressTitle), WindowEvent.WINDOW_OPENED);
+
+            dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+            // the gateway gave up once: a later activation is no other failure
+            dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+            assertEquals(1, readLog().stream().filter(AUTHENTICATION_NOT_COMPLETED::equals).count(), progressTitle);
+            // logging in again wouldn't help, and adds failed logins
+            assertLoginClicks(1, loginFrame);
+        }
+    }
+
+    @Test
+    public void LeavesTheLoginWindowAloneWhenAnotherWindowFollowsTheAuthentication() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        dispatch(listener, new javax.swing.JFrame("Authenticating..."), WindowEvent.WINDOW_OPENED);
+        // a failed login, an existing session and the re-login prompt each open their own window
+        dispatch(listener, new ReloginDialog(), WindowEvent.WINDOW_OPENED);
+
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+        assertFalse(readLog().contains(AUTHENTICATION_NOT_COMPLETED));
+    }
+
+    @Test
+    public void LogsInAgainAndReportsNoAuthenticationFailureWhenTheGatewayClosesTheTwoFactorWindow() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        dispatch(listener, new javax.swing.JFrame("Authenticating..."), WindowEvent.WINDOW_OPENED);
+
+        failTwoFactorConfirmationBackToLogin(listener, loginFrame);
+
+        assertLoginClicks(2, loginFrame);
+        assertFalse(readLog().contains(AUTHENTICATION_NOT_COMPLETED));
+    }
+
+    @Test
+    public void ReportsNoAuthenticationFailureOnceTheLoginCompletes() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        dispatch(listener, new javax.swing.JFrame("Authenticating..."), WindowEvent.WINDOW_OPENED);
+        dispatch(listener, new ConfigurationWindowTest.ConfigurationFrame(null, false), WindowEvent.WINDOW_OPENED);
+
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+
+        assertFalse(readLog().contains(AUTHENTICATION_NOT_COMPLETED));
     }
 }

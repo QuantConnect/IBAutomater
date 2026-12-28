@@ -660,6 +660,17 @@ namespace QuantConnect.IBAutomater
                     _ibAutomaterInitializeEvent.Set();
                 }
 
+                // the gateway gave up authenticating and went back to its login window
+                else if (text.Contains("authentication not completed", StringComparison.InvariantCultureIgnoreCase))
+                {
+                    const string reason = "IB Gateway returned to its login window without completing the authentication.";
+                    // the client stops the gateway on this text
+                    OutputDataReceived?.Invoke(this, new OutputDataReceivedEventArgs("IB Automater initialization timeout. " + reason));
+
+                    _lastStartResult = new StartResult(ErrorCode.InitializationTimeout, reason);
+                    _ibAutomaterInitializeEvent.Set();
+                }
+
                 // a security dialog (code card) was detected by IBAutomater
                 else if (text.Contains("Security Code Card Authentication", StringComparison.InvariantCultureIgnoreCase)
                     || text.Contains("Enter security code", StringComparison.InvariantCultureIgnoreCase))

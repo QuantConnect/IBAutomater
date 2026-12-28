@@ -193,6 +193,23 @@ namespace QuantConnect.IBAutomater.Tests
         }
 
         [Test]
+        public void StartEndsWhenTheGatewayGoesBackToItsLoginWindowWithoutAuthenticating()
+        {
+            WriteGateway(Log("Gateway back at the login window, authentication not completed") + WaitForShutdown);
+            var output = new ConcurrentQueue<string>();
+            _automater.OutputDataReceived += (_, e) => output.Enqueue(e.Data);
+
+            var start = Task.Run(() => _automater.Start(false));
+
+            Assert.That(start.Wait(TimeSpan.FromSeconds(30)), Is.True, "the start waited for the initialization timeout");
+            Assert.That(start.Result.ErrorCode, Is.EqualTo(ErrorCode.InitializationTimeout));
+            Assert.That(start.Result.ErrorMessage, Is.EqualTo("The IBAutomater initialization timed out. "
+                + "- IB Gateway returned to its login window without completing the authentication."));
+            // the text the client stops the gateway on
+            Assert.That(output.Count(line => line.StartsWith("IB Automater initialization timeout.", StringComparison.InvariantCulture)), Is.EqualTo(1));
+        }
+
+        [Test]
         public void StartReportsTheAccountTaskFailureReadWhileItPublishesAnotherError()
         {
             WriteGateway(Log("Unknown message window detected: Login Messages") + "sleep 2\n"
