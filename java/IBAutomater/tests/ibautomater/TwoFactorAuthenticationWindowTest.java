@@ -71,6 +71,7 @@ public class TwoFactorAuthenticationWindowTest {
     private static WindowEventListener createListener() {
         WindowEventListener listener = new WindowEventListener(new IBAutomater("user", "password", "paper", 4002, false, false));
         listener.twoFactorRetryDelayMillis = 10;
+        listener.authenticationFailureDelayMillis = 100;
         return listener;
     }
 
@@ -395,6 +396,13 @@ public class TwoFactorAuthenticationWindowTest {
             // the gateway gave up once: a later activation is no other failure
             dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
 
+            // not at once: the window with the gateway's error can still open
+            assertFalse(readLog().contains(AUTHENTICATION_NOT_COMPLETED), progressTitle);
+            long deadline = System.currentTimeMillis() + 5000;
+            while (!readLog().contains(AUTHENTICATION_NOT_COMPLETED) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10);
+            }
+            Thread.sleep(300);
             assertEquals(1, readLog().stream().filter(AUTHENTICATION_NOT_COMPLETED::equals).count(), progressTitle);
             // logging in again wouldn't help, and adds failed logins
             assertLoginClicks(1, loginFrame);
@@ -411,6 +419,21 @@ public class TwoFactorAuthenticationWindowTest {
 
         dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
 
+        Thread.sleep(500);
+        assertFalse(readLog().contains(AUTHENTICATION_NOT_COMPLETED));
+    }
+
+    @Test
+    public void LeavesTheReportToTheErrorWindowThatFollowsTheLoginWindow() throws Exception {
+        WindowEventListener listener = createListener();
+        LoginWindowTest.LoginFrame loginFrame = logIn(listener);
+        dispatch(listener, new javax.swing.JFrame("Connecting to server (trying for another 19 seconds)..."), WindowEvent.WINDOW_OPENED);
+
+        // on a slow connection the gateway shows its login window again before the window with the error
+        dispatch(listener, loginFrame, WindowEvent.WINDOW_ACTIVATED);
+        dispatch(listener, new ReloginDialog(), WindowEvent.WINDOW_OPENED);
+
+        Thread.sleep(500);
         assertFalse(readLog().contains(AUTHENTICATION_NOT_COMPLETED));
     }
 

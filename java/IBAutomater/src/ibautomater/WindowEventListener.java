@@ -85,6 +85,9 @@ public class WindowEventListener implements AWTEventListener {
     private boolean twoFactorWindowClosedByGateway = false;
     // the gateway's authentication progress window was the last window to open
     private boolean authenticationInProgress = false;
+    // on a slow connection the window with the gateway's error opens after its login window is shown again
+    long authenticationFailureDelayMillis = 10000;
+    private javax.swing.Timer authenticationFailureTimer;
     private volatile boolean loginRetryPending = false;
     private final long loginMessagesLoadMillis = 15000;
     private final long loginMessagesTimeoutMillis = 25000;
@@ -124,6 +127,11 @@ public class WindowEventListener implements AWTEventListener {
             this.twoFactorWindowClosedByGateway = false;
             String title = String.valueOf(Common.getTitle(window));
             this.authenticationInProgress = title.contains("Authenticating") || title.contains("Connecting to server") || title.contains("will retry");
+            if (this.authenticationFailureTimer != null) {
+                // the window that opened has the reason
+                this.authenticationFailureTimer.stop();
+                this.authenticationFailureTimer = null;
+            }
         }
 
         try {
@@ -465,7 +473,7 @@ public class WindowEventListener implements AWTEventListener {
     /**
      * Detects the gateway showing its login window again during a login, without asking to re-login.
      * - after a 2FA request: logs in again, until the maximum number of 2FA attempts is reached
-     * - while still authenticating: reports it, so the start ends
+     * - while still authenticating: reports it unless a window opens right after, so the start ends
      *
      * @param window The window instance
      * @param eventId The id of the window event
@@ -488,7 +496,12 @@ public class WindowEventListener implements AWTEventListener {
         if (this.authenticationInProgress) {
             // the gateway gave up authenticating: another login wouldn't help, and adds failed logins
             this.authenticationInProgress = false;
-            this.automater.logMessage("Gateway back at the login window, authentication not completed");
+            this.authenticationFailureTimer = new javax.swing.Timer((int) this.authenticationFailureDelayMillis, e -> {
+                this.authenticationFailureTimer = null;
+                this.automater.logMessage("Gateway back at the login window, authentication not completed");
+            });
+            this.authenticationFailureTimer.setRepeats(false);
+            this.authenticationFailureTimer.start();
             return true;
         }
 
